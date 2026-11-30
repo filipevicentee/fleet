@@ -4265,6 +4265,7 @@ func (ds *Datastore) ListPoliciesForHost(ctx context.Context, host *fleet.Host) 
 	var policies []*fleet.HostPolicy
 	args := append([]any{host.ID}, policyLabelScopeArgs(host)...)
 	args = append(args, host.ID, host.FleetPlatform())
+	query, args = customGroupPolicyScope(query, args, host.ID) // CUSTOM: groups
 	if err := sqlx.SelectContext(ctx, ds.reader(ctx), &policies, query, args...); err != nil {
 		return nil, ctxerr.Wrap(ctx, err, "get host policies")
 	}

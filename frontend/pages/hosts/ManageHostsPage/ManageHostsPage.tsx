@@ -1,3 +1,5 @@
+// CUSTOM: groups
+import { HostGroupFilter, useHostSearchFromUrl } from "custom/Groups";
 import { format } from "date-fns";
 import FileSaver from "file-saver";
 import { find, isEmpty, isEqual, omit } from "lodash";
@@ -333,6 +335,11 @@ const ManageHostsPage = ({
     false
   );
   const [searchQuery, setSearchQuery] = useState(initialQuery);
+  const customTableKey = useHostSearchFromUrl(
+    queryParams.query,
+    searchQuery,
+    setSearchQuery
+  ); // CUSTOM: groups
   const [sortBy, setSortBy] = useState<ISortOption[]>(initialSortBy);
   const apiSortBy = useMemo(() => toApiSortBy(sortBy), [sortBy]);
   const [tableQueryData, setTableQueryData] = useState<ITableQueryData>();
@@ -1966,6 +1973,13 @@ const ManageHostsPage = ({
             isLoading={isLoadingLabels}
             isDisabled={isTrulyEmpty}
           />
+          {/* CUSTOM: groups */}
+          <HostGroupFilter
+            search={searchQuery}
+            location={location}
+            router={router}
+            isDisabled={isTrulyEmpty}
+          />
         </div>
       </>
     );
@@ -2113,6 +2127,7 @@ const ManageHostsPage = ({
 
     return (
       <TableContainer
+        key={customTableKey} // CUSTOM: groups
         resultsTitle="hosts"
         columnConfigs={tableColumns}
         data={hostsData?.hosts || []}

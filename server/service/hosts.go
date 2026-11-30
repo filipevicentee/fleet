@@ -78,14 +78,14 @@ func hostDetailResponseForHost(ctx context.Context, svc fleet.Service, host *fle
 		geoLoc = svc.LookupGeoIP(ctx, host.PublicIP)
 	}
 
-	return &fleet.HostDetailResponse{
+	return customApplyHostDetailName(ctx, &fleet.HostDetailResponse{ // CUSTOM: hostnames
 		HostDetail:            *host,
 		Status:                host.Status(time.Now()),
 		DisplayText:           host.Hostname,
 		DisplayName:           host.DisplayName(),
 		Geolocation:           geoLoc,
 		HardwareMarketingName: host.HardwareMarketingName(),
-	}, nil
+	}), nil // CUSTOM: hostnames
 }
 
 func (svc *Service) GetHostLocationData(ctx context.Context, hostID uint) (*fleet.GeoLocation, error) {
@@ -395,7 +395,7 @@ func listHostsEndpoint(ctx context.Context, request interface{}, svc fleet.Servi
 			MDMSolution:   mdmSolution,
 			MunkiIssue:    munkiIssue,
 		},
-		HostResponseIterator: hostResponseIterator(),
+		HostResponseIterator: customOverlayHostNames(ctx, hostResponseIterator()), // CUSTOM: hostnames
 	}, nil
 }
 

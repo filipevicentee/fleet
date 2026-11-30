@@ -1,0 +1,32 @@
+# CUSTOM: bitlocker. Apply with: fleetctl apply -f custom/bitlocker/bitlocker-policies.yml
+# (or paste each query in Policies → Add policy).
+apiVersion: v1
+kind: policy
+spec:
+  name: BitLocker is on (C:)
+  platform: windows
+  query: SELECT 1 FROM bitlocker_info WHERE drive_letter = 'C:' AND protection_status = 1;
+  description: >-
+    The Windows drive is fully encrypted with BitLocker and protection is on.
+    Fails while the first encryption is still running (can take a few hours) and
+    while BitLocker is suspended.
+  resolution: >-
+    IT: run the bitlocker-escrow.ps1 script on this host (host page → Actions → Run script).
+---
+apiVersion: v1
+kind: policy
+spec:
+  name: BitLocker key protectors are ours (C:)
+  platform: windows
+  # Exactly one recovery password (type 3, the escrowed one) and a TPM-based protector (1, 4, 5, 6).
+  query: >-
+    SELECT 1 WHERE
+      (SELECT COUNT(*) FROM bitlocker_key_protectors WHERE drive_letter = 'C:' AND key_protector_type = 3) = 1
+      AND EXISTS (SELECT 1 FROM bitlocker_key_protectors WHERE drive_letter = 'C:' AND key_protector_type IN (1, 4, 5, 6));
+  description: >-
+    C: has a TPM protector and exactly one recovery password, the one escrowed by
+    bitlocker-escrow.ps1. Fails if the script never ran, or if another recovery
+    password was added outside Fleet.
+  resolution: >-
+    IT: run the bitlocker-escrow.ps1 script on this host. It adds the TPM protector if
+    missing, escrows a new recovery password and removes the others.

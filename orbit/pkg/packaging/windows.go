@@ -86,7 +86,7 @@ func BuildMSI(opt Options) (string, error) {
 		updateOpt.RootKeys = opt.UpdateRoots
 	}
 
-	updatesData, err := InitializeUpdates(updateOpt)
+	updatesData, err := customInitializeUpdates(opt, updateOpt) // CUSTOM: trayapp
 	if err != nil {
 		return "", fmt.Errorf("initialize updates: %w", err)
 	}

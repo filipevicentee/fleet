@@ -6,3 +6,4 @@
 @import "components/**/**/*.scss";
 @import "layouts/**/*.scss";
 @import "pages/**/**/*.scss";
+@import "custom/**/*.scss"; // CUSTOM: core (our styles load last, so they can override)

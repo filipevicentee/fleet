@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""CUSTOM: bitlocker. Show or back up Windows hosts' escrowed BitLocker recovery keys.
+
+Finds the newest run of bitlocker-escrow.ps1 on a host that escrowed a key, and decrypts
+it locally with the escrow private key. The private key and the plaintext recovery
+password never go to Fleet.
+
+Usage:
+  fleet-bitlocker-recovery HOST            show the key. HOST = Fleet host ID, hostname,
+                                           serial, UUID or display name
+  fleet-bitlocker-recovery --from-file F   decrypt script output copied from the Fleet UI,
+                                           or a file written by --backup
+  fleet-bitlocker-recovery --backup DIR    save every Windows host's encrypted key to DIR.
+                                           Needs no private key; the files are ciphertext.
+                                           Exits 3 if a Windows host has no escrowed key.
+
+Environment:
+  FLEET_URL                  e.g. https://fleet.example.com (not needed with --from-file)
+  FLEET_API_TOKEN            API token of a user who can see the hosts
+  ESCROW_KEY                 path to escrow-private.key (not needed with --backup)
+  ESCROW_PASSPHRASE_FILE     optional file holding the key passphrase (otherwise prompted)
+
+Requires python3 and openssl.
+"""
+
+import argparse
+import datetime
+import getpass
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SCRIPT_NAME = "bitlocker-escrow.ps1"
+MARKER = "FLEET-BITLOCKER-ESCROW v1"
+BLOCK_RE = re.compile(re.escape(MARKER) + r".*?-----END CMS-----", re.S)
+CMS_RE = re.compile(r"-----BEGIN CMS-----.*?-----END CMS-----", re.S)
+KEY_ID_RE = re.compile(r"^recovery_key_id: (\S+)", re.M)
+PAGE_SIZE = 500
+
+
+class FleetError(Exception):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+class Fleet:
+    def __init__(self, url, token, cacert=None, insecure=False):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.ctx = ssl.create_default_context(cafile=cacert)
+        if insecure:
+            self.ctx.check_hostname = False
+            self.ctx.verify_mode = ssl.CERT_NONE
+
+    def get(self, path, **query):
+        url = f"{self.url}/api/v1/fleet/{path}"
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {self.token}"})
+        try:
+            with urllib.request.urlopen(req, context=self.ctx, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            raise FleetError(f"Fleet API error {e.code} for {path}: {e.read().decode(errors='replace')[:300]}", e.code) from e
+        except urllib.error.URLError as e:
+            raise FleetError(f"Cannot reach Fleet at {self.url}: {e.reason}") from e
+
+    def paged(self, path, key, **query):
+        """Yields every item of a paginated list endpoint."""
+        page = 0
+        while True:
+            items = self.get(path, page=page, per_page=PAGE_SIZE, **query).get(key) or []
+            yield from items
+            if len(items) < PAGE_SIZE:
+                return
+            page += 1
+
+    def host(self, ident):
+        try:
+            if ident.isdigit():
+                return self.get(f"hosts/{ident}")["host"]
+            return self.get(f"hosts/identifier/{urllib.parse.quote(ident, safe='')}")["host"]
+        except FleetError as e:
+            if e.code != 404:
+                raise
+        # Fleet's lookup doesn't know our custom display names; the host list shows them.
+        matches = [h for h in self.paged("hosts", "hosts")
+                   if str(h.get("display_name") or "").lower() == ident.lower()]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            ids = ", ".join(f"{h['id']} ({h.get('hostname')})" for h in matches)
+            raise FleetError(f"{len(matches)} hosts are named '{ident}'. Use the host ID instead: {ids}")
+        raise FleetError(f"No host found for '{ident}' (tried host ID, hostname, serial, UUID and display name).")
+
+    def escrow_execution_ids(self, host_id):
+        """Execution IDs of the escrow script on a host, newest first, without duplicates."""
+        seen = set()
+        # The host's script list knows the latest run even if Fleet's activity expiry
+        # has deleted old activities.
+        for script in self.paged(f"hosts/{host_id}/scripts", "scripts"):
+            last = script.get("last_execution") or {}
+            if script.get("name") == SCRIPT_NAME and last.get("execution_id"):
+                seen.add(last["execution_id"])
+                yield last["execution_id"]
+        # Full history, so an older key is found when the newest run failed.
+        for act in self.paged(f"hosts/{host_id}/activities", "activities",
+                              order_key="created_at", order_direction="desc"):
+            details = act.get("details") or {}
+            exec_id = details.get("script_execution_id")
+            if act.get("type") == "ran_script" and details.get("script_name") == SCRIPT_NAME \
+                    and exec_id and exec_id not in seen:
+                seen.add(exec_id)
+                yield exec_id
+
+
+def parse_escrow(output):
+    """Returns {key_id, cms, block} from script output, or None if it holds no escrowed key."""
+    block = BLOCK_RE.search(output or "")
+    if not block:
+        return None
+    cms = CMS_RE.search(block.group(0))
+    key_id = KEY_ID_RE.search(block.group(0))
+    if not cms or not key_id:
+        return None
+    return {"key_id": key_id.group(1), "cms": cms.group(0) + "\n", "block": block.group(0)}
+
+
+def find_escrow(fleet, host_id):
+    """Newest escrowed key of a host: (escrow, execution_id, runs_skipped), or (None, None, n)."""
+    skipped = 0
+    for exec_id in fleet.escrow_execution_ids(host_id):
+        try:
+            escrow = parse_escrow(fleet.get(f"scripts/results/{exec_id}").get("output"))
+        except FleetError as e:
+            if e.code != 404:  # a result that no longer exists is skipped; anything else is a real failure
+                raise
+            escrow = None
+        if escrow:
+            return escrow, exec_id, skipped
+        skipped += 1
+    return None, None, skipped
+
+
+def decrypt(cms_pem, key_path, passphrase):
+    env = dict(os.environ, ESCROW_KEY_PASSPHRASE=passphrase)
+    res = subprocess.run(
+        ["openssl", "cms", "-decrypt", "-inform", "PEM", "-inkey", key_path,
+         "-passin", "env:ESCROW_KEY_PASSPHRASE"],
+        input=cms_pem.encode(), capture_output=True, env=env, check=False)
+    if res.returncode != 0:
+        raise SystemExit("Decryption failed (wrong key or passphrase?): " + res.stderr.decode(errors="replace").strip())
+    return json.loads(res.stdout)
+
+
+def show(secret, key_id, source, expected_computer=None):
+    if secret.get("recovery_key_id") != key_id:
+        raise SystemExit(f"Key ID mismatch: output says {key_id}, encrypted payload says {secret.get('recovery_key_id')}.")
+    computer = str(secret.get("computer") or "")
+    if expected_computer and computer.lower() != expected_computer.split(".")[0].lower():
+        print(f"Warning: this key was escrowed by a computer named {computer}, not {expected_computer}.\n", file=sys.stderr)
+    print(f"Computer:          {computer}")
+    print(f"Volume:            {secret.get('volume')}")
+    print(f"Recovery key ID:   {key_id}   (compare with the ID on the BitLocker recovery screen)")
+    print(f"Escrowed at:       {secret.get('created_at')}   ({source})")
+    print(f"Recovery password: {secret.get('recovery_password')}")
+
+
+def safe_name(value):
+    return re.sub(r"[^A-Za-z0-9.-]+", "-", str(value or "unknown")).strip("-") or "unknown"
+
+
+def backup(fleet, outdir):
+    """Writes one ciphertext file per Windows host and key. Returns the process exit code."""
+    os.makedirs(outdir, exist_ok=True)
+    new, unchanged, missing = 0, 0, []
+    for host in fleet.paged("hosts", "hosts"):
+        if host.get("platform") != "windows":
+            continue
+        escrow, exec_id, _ = find_escrow(fleet, host["id"])
+        if not escrow:
+            missing.append(host)
+            continue
+        # The key ID is what the BitLocker recovery screen shows, so a file can be found
+        # from the screen alone, even after the host is gone from Fleet.
+        name = "{}_{}_{}.txt".format(
+            safe_name(host.get("hostname")),
+            safe_name(host.get("hardware_serial") or host.get("uuid")),
+            safe_name(escrow["key_id"].strip("{}")[:8]))
+        path = os.path.join(outdir, name)
+        if os.path.exists(path):
+            unchanged += 1
+            continue
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(escrow["block"] + "\n")
+            f.write(f"fleet_host_id: {host['id']}\n")
+            f.write(f"fleet_hostname: {host.get('hostname')}\n")
+            f.write(f"serial: {host.get('hardware_serial')}\n")
+            f.write(f"script_execution_id: {exec_id}\n")
+            f.write(f"backed_up_at: {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+        new += 1
+    print(f"Backup in {outdir}: {new} new, {unchanged} already saved.")
+    if missing:
+        print(f"{len(missing)} Windows host(s) have NO escrowed key in Fleet (run {SCRIPT_NAME} on them):")
+        for host in missing:
+            print(f"  - {host.get('display_name') or host.get('hostname')} (host ID {host['id']}, serial {host.get('hardware_serial')})")
+        return 3
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("host", nargs="?", help="Fleet host ID, hostname, serial, UUID or display name")
+    p.add_argument("--from-file", help="script output saved from the Fleet UI, or a --backup file")
+    p.add_argument("--backup", metavar="DIR", help="save every Windows host's encrypted key to DIR")
+    p.add_argument("--key", default=os.environ.get("ESCROW_KEY"), help="escrow private key (default $ESCROW_KEY)")
+    p.add_argument("--cacert", help="CA certificate for a Fleet server with a private TLS certificate")
+    p.add_argument("--insecure", action="store_true", help="skip TLS verification (lab only)")
+    args = p.parse_args()
+
+    if sum(bool(x) for x in (args.host, args.from_file, args.backup)) != 1:
+        p.error("give exactly one of HOST, --from-file or --backup")
+
+    fleet = None
+    if not args.from_file:
+        url, token = os.environ.get("FLEET_URL"), os.environ.get("FLEET_API_TOKEN")
+        if not url or not token:
+            p.error("set FLEET_URL and FLEET_API_TOKEN")
+        fleet = Fleet(url, token, args.cacert, args.insecure)
+
+    if args.backup:
+        sys.exit(backup(fleet, args.backup))
+
+    if not args.key or not os.path.exists(args.key):
+        p.error("set --key or ESCROW_KEY to the escrow private key file")
+
+    expected_computer = None
+    if args.from_file:
+        with open(args.from_file, encoding="utf-8") as f:
+            escrow = parse_escrow(f.read())
+        if not escrow:
+            raise SystemExit("No escrowed key found in that file.")
+        source = f"file {args.from_file}"
+    else:
+        host = fleet.host(args.host)
+        expected_computer = host.get("hostname")
+        escrow, exec_id, skipped = find_escrow(fleet, host["id"])
+        if not escrow:
+            raise SystemExit(
+                f"No escrowed key found for host {host['id']} ({host.get('hostname')}): "
+                + (f"none of the {skipped} run(s) of {SCRIPT_NAME} escrowed a key." if skipped
+                   else f"{SCRIPT_NAME} has never run on it."))
+        source = f"script run {exec_id}"
+        if skipped:
+            print(f"Note: the {skipped} newest run(s) did not escrow a key (failed or still pending); using an older one.\n", file=sys.stderr)
+
+    if os.environ.get("ESCROW_PASSPHRASE_FILE"):
+        with open(os.environ["ESCROW_PASSPHRASE_FILE"], encoding="utf-8") as f:
+            passphrase = f.read().strip()
+    else:
+        passphrase = getpass.getpass("Escrow key passphrase: ")
+
+    show(decrypt(escrow["cms"], args.key, passphrase), escrow["key_id"], source, expected_computer)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except FleetError as e:
+        sys.exit(str(e))

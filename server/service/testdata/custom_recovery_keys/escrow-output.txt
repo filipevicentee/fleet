@@ -1,0 +1,24 @@
+FLEET-BITLOCKER-ESCROW v1
+computer: DESKTOP-FIXTURE
+volume: C:
+recovery_key_id: {AAAAAAAA-1111-2222-3333-444444444444}
+created_at: 2026-11-23T12:00:00Z
+-----BEGIN CMS-----
+MIIClwYJKoZIhvcNAQcDoIICiDCCAoQCAQAxggFsMIIBaAIBADBQMDgxJzAlBgNV
+BAMMHlRFU1QgT05MWSBGbGVldCBFc2Nyb3cgRml4dHVyZTENMAsGA1UECgwEVGVz
+dAIUVtwuOKPsa4mVSxy2ZgcDXpxw4iMwDQYJKoZIhvcNAQEHMAAEggEAl6gF/hhs
+jWwXhjmIRgsUvkRhxBtK++O5T5GAs0tJflYDQoOGTQoyXMNnuambGxarlpf9JHCX
+TOagIr5u6UCJBCSR9nkfnsOivTryBGLGm0izX+tDZRPTr2PvJaXSqUrp9YXp3tS3
+JAJLiW0vqblWl1ev+PWXNhHhdmlvue9aOmokjiH+JoCOlZD1BAvZ8WNtNnh7INuM
+B0OYnBL75g6UOnmri1DjsIoPi1pE9CwAOEx5e9HJom1IBCD6CHmS4JmXLWwOGLD7
++W5KYddwuum39gIdeez+5BZEUsAL3ktdfaVu9sAYM71ch2FZiMIRW2NCIM6VZmAV
+Ma+H7NFfYKaEvjCCAQ0GCSqGSIb3DQEHATAdBglghkgBZQMEASoEEOkgK6YOkWeZ
+d2KJg/gXxDmAgeDtYOUUV2SuLe57RHiBGDN9nyhyTNm+TY5N5VT75FWITuaWgKEo
+plQeqTuBzQIlXYuppNqVrhD2DlTSGfmXBZcUaOEKHsglBVGlpB5gVfQqQ39O1gZB
+i/T6DOCco1kTiUR1aXdGyU4lol5YKbRYVAuVRowRqxZI/qV8LD0pMl2whJ8feETL
+Ohx0joBacJiY7iu7uZwCcMLIvEBbuRzThbWVaOmIwEb4TfNgRCh/CU13tR7/XaNS
+hjyxhWObo1xOSWB/BL2XWtNoMo+xeifpBYeDpSD8xpJPyjsNWh+bpLtpXw==
+-----END CMS-----
+protection_enable: requested
+status: volume=FullyEncrypted protection=On method=XtsAes128 encrypted=100% protectors=Tpm,RecoveryPassword
+removed_old_recovery_passwords: 1

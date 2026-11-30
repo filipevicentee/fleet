@@ -1,0 +1,74 @@
+# Our tray app (fleetd)
+
+CUSTOM: trayapp. The agent on devices has three parts: the agent itself (orbit), osquery and
+the tray app ("Fleet Desktop"). Only the tray app is ours: own icon, and a menu with just the
+version line and "App catalog" (placeholder, does nothing yet). The agent and osquery are
+Fleet's unchanged builds.
+
+## Why installers are built with updates off
+
+Fleet's agent compares its three parts with Fleet's update server every 15 minutes and
+replaces anything that differs, so it would swap our tray app for Fleet's. Running our own
+update server is not an option (that tooling is in `ee/`). So installers carrying our tray
+app are built with `--disable-updates`: a device keeps the versions it was installed with
+until we push a new installer. `fleetctl` refuses to pack our tray app without that flag.
+
+## Build the tray app
+
+Windows, from this repository on Linux/WSL (version = the agent version of this release,
+top of `orbit/CHANGELOG.md`):
+
+    go run ./orbit/tools/build/build-windows.go -version 1.61.0 -icon custom_tray.ico \
+      -input ./orbit/cmd/desktop -output build/custom/fleet-desktop.exe
+
+macOS, only on a Mac (not done yet, no test Mac):
+
+    FLEET_DESKTOP_VERSION=1.61.0 make desktop-app-tar-gz     # gives desktop.app.tar.gz
+
+Fleet signs its own Mac build with its Apple developer certificate. Ours is unsigned unless
+we get one; whether macOS runs it as is has to be checked on the test Mac. On the Mac menu
+bar the icon is drawn in one colour (Fleet sets it as a "template" icon).
+
+## Build an installer with it
+
+Needs our own `fleetctl` (the stock one does not know `CUSTOM_FLEET_DESKTOP`) and Docker:
+
+    go build -o build/fleetctl ./cmd/fleetctl
+
+    CUSTOM_FLEET_DESKTOP=build/custom/fleet-desktop.exe ./build/fleetctl package --type=msi \
+      --enable-scripts --fleet-desktop --disable-updates \
+      --fleet-url=https://<fleet server> --enroll-secret=<key> \
+      --fleet-certificate=<root CA .pem, needed for the lab> \
+      --outfile <where the installer goes>
+
+For a Mac use `--type=pkg` and point `CUSTOM_FLEET_DESKTOP` at `desktop.app.tar.gz`.
+
+`--enable-scripts` belongs in every installer (Fleet's own Add hosts command has it):
+without it the agent refuses to run scripts, and the BitLocker script is one.
+
+Fleet's Add hosts dialog (Hosts → Add hosts → Windows) shows this command ready to copy,
+with the server's address and the enroll secret filled in. The certificate and output
+paths it shows are set in `frontend/custom/AddHosts/installerCommand.tsx`.
+
+Installing it over an existing agent upgrades in place; the device stays enrolled.
+
+## Change the icon
+
+Replace `tray-icon.png` (transparent background) and run:
+
+    go run custom/fleetd/make_tray_icons.go
+
+It writes `orbit/cmd/desktop/custom_tray.ico` and `custom_tray.png`. Then rebuild the tray app.
+
+## Look at it without a device
+
+`fleet-desktop.exe` runs on any Windows PC if it is given a server address and a token file
+(`FLEET_DESKTOP_FLEET_URL`, `FLEET_DESKTOP_DEVICE_IDENTIFIER_PATH`). Do not point it at a real
+Fleet server with a made-up token: the server bans an address after repeated failed device
+requests, and behind Docker every device shares one address. Use a stand-in that answers
+`HEAD /api/fleet/device/ping` with 200 and `GET /api/latest/fleet/device/<token>/desktop`
+with 402 (what the free tier answers).
+
+## Tests
+
+    go test ./orbit/cmd/desktop/... ./orbit/pkg/packaging/ -run 'TestCustom'

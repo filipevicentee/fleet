@@ -1457,6 +1457,7 @@ func (ds *Datastore) policyQueriesForHostInScope(ctx context.Context, host *flee
 			return nil, ctxerr.Wrap(ctx, err, "build filtered policy queries for host statement")
 		}
 	}
+	stmt, args = customGroupPolicyScope(stmt, args, host.ID) // CUSTOM: groups
 
 	var rows []struct {
 		ID    string `db:"id"`

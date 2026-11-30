@@ -1,5 +1,7 @@
 import { AxiosError } from "axios";
 import classNames from "classnames";
+// CUSTOM: usedby
+import UserCard from "custom/UsedByCard";
 import { omit, pick } from "lodash";
 import React, { useState, useCallback, useEffect, useMemo } from "react";
 import { useQuery } from "react-query";
@@ -67,7 +69,6 @@ import SoftwareCard from "../cards/Software";
 import { parseHostSoftwareQueryParams } from "../cards/Software/HostSoftware";
 import SelfService from "../cards/Software/SelfService";
 import { parseSelfServiceQueryParams } from "../cards/Software/SelfService/SelfService";
-import UserCard from "../cards/User";
 import VitalsCard from "../cards/Vitals";
 import { REFETCH_HOST_DETAILS_POLLING_INTERVAL } from "../HostDetailsPage/HostDetailsPage";
 import BootstrapPackageModal from "../HostDetailsPage/modals/BootstrapPackageModal";

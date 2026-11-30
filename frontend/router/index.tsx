@@ -318,6 +318,10 @@ const LazyManagePoliciesPage = lazyPage(
       /* webpackChunkName: "policies" */ "pages/policies/ManagePoliciesPage"
     )
 );
+// CUSTOM: groups
+const LazyCustomGroupsPage = lazyPage(
+  () => import(/* webpackChunkName: "custom-groups" */ "custom/Groups")
+);
 const LazyManageLabelsPage = lazyPage(
   () => import(/* webpackChunkName: "labels" */ "pages/labels/ManageLabelsPage")
 );
@@ -630,6 +634,9 @@ const routes = (
             <Redirect from="teams/:team_id/users" to="fleets" />
             <Redirect from="teams/:team_id/options" to="fleets" />
           </Route>
+          {/* CUSTOM: groups */}
+          <Route path="groups" component={LazyCustomGroupsPage} />
+          <Route path="groups/:group_id" component={LazyCustomGroupsPage} />
           <Route path="labels">
             <IndexRedirect to="manage" />
             <Route path="manage" component={LazyManageLabelsPage} />

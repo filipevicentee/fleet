@@ -1230,7 +1230,7 @@ func hostSearchLike(sql string, params []any, match string, columns ...string) (
 		base = strings.TrimSuffix(base, ")") + " OR (" + ` EXISTS (SELECT 1 FROM host_emails he WHERE he.host_id = h.id AND he.email LIKE ?)))`
 		args = append(args, likePattern(match))
 	}
-	return base, args
+	return customHostSearchLike(sql, params, base, args, match, len(columns)) // CUSTOM: hostnames, groups
 }
 
 func hostSearchLikeAny(sql string, params []interface{}, match string, columns ...string) (string, []interface{}) {

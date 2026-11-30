@@ -58,7 +58,7 @@ describe("getPrimaryDeviceUser", () => {
       { email: "custom1@acmecorp.com", source: "custom" },
       { email: "chrome@acmecorp.com", source: "google_chrome_profiles" },
     ]);
-    expect(primaryEmail).toBe("chrome@acmecorp.com");
+    expect(primaryEmail).toBe("custom1@acmecorp.com"); // CUSTOM: usedby (custom ranks above chrome)
     expect(suffixCount).toBe(1);
   });
 

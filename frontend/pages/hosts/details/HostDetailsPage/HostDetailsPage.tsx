@@ -1,3 +1,7 @@
+// CUSTOM: recoverykeys
+import RecoveryKeyCard from "custom/RecoveryKeyCard";
+// CUSTOM: usedby
+import UserCard from "custom/UsedByCard";
 import { omit, pick } from "lodash";
 import React, {
   useContext,
@@ -147,7 +151,6 @@ import PoliciesCard from "../cards/Policies";
 import PolicyDetailsModal from "../cards/Policies/HostPoliciesTable/PolicyDetailsModal";
 import SoftwareInventoryCard from "../cards/Software";
 import { parseHostSoftwareQueryParams } from "../cards/Software/HostSoftware";
-import UserCard from "../cards/User";
 import UpdateEndUserModal from "../cards/User/components/UpdateEndUserModal";
 import VitalsCard from "../cards/Vitals";
 import {
@@ -1947,6 +1950,7 @@ const HostDetailsPage = ({
                   }
                 />
                 <UserCard
+                  hostId={host.id} // CUSTOM: usedby
                   className={defaultCardClass}
                   endUsers={host.end_users ?? []}
                   canWriteEndUser={
@@ -1972,6 +1976,8 @@ const HostDetailsPage = ({
                     onClickMyDevice();
                   }}
                 />
+                {/* CUSTOM: recoverykeys */}
+                <RecoveryKeyCard host={host} className={defaultCardClass} />
                 <LabelsCard
                   className={defaultCardClass}
                   labels={host?.labels || []}

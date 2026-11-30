@@ -1,3 +1,6 @@
+// CUSTOM: groups
+import customGroupHandlers from "custom/Groups/testHandlers";
+
 import { defaultActivityHandler } from "./handlers/activity-handlers";
 import {
   defaultDeviceHandler,
@@ -28,6 +31,7 @@ const handlers = [
   defaultActivityHandler,
   emptySelfServiceCategoriesHandler,
   emptyDeviceSelfServiceCategoriesHandler,
+  ...customGroupHandlers, // CUSTOM: groups
 ];
 
 export default handlers;

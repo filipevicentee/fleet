@@ -490,7 +490,7 @@ func listHostsInLabelEndpoint(ctx context.Context, request interface{}, svc flee
 		h := fleet.HostResponseForHost(ctx, svc, host)
 		hostResponses[i] = *h
 	}
-	return listHostsResponse{Hosts: hostResponses, MDMSolution: mdmSolution}, nil
+	return listHostsResponse{Hosts: customApplyHostNames(ctx, hostResponses), MDMSolution: mdmSolution}, nil // CUSTOM: hostnames
 }
 
 func (svc *Service) ListHostsInLabel(ctx context.Context, lid uint, opt fleet.HostListOptions) ([]*fleet.Host, error) {

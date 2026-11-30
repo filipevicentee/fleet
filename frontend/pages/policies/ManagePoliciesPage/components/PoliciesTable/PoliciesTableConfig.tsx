@@ -3,6 +3,8 @@
 // definitions for the selection row for some reason when we dont really need it.
 
 import classnames from "classnames";
+// CUSTOM: groups
+import { policyGroupsColumn } from "custom/Groups";
 import { millisecondsToHours, millisecondsToMinutes } from "date-fns";
 import React from "react";
 
@@ -334,6 +336,7 @@ const generateTableHeaders = (
         return <PlatformCell platforms={platforms} />;
       },
     },
+    policyGroupsColumn as IDataColumn, // CUSTOM: groups
     {
       title: "Automations",
       Header: "Automations",

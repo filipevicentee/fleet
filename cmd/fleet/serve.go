@@ -477,6 +477,7 @@ func runServeCmd(cmd *cobra.Command, configManager configpkg.Manager, debug, dev
 	baseCtx := licensectx.NewContext(context.Background(), license)
 	ctx, cancelFunc := context.WithCancel(baseCtx)
 	defer cancelFunc()
+	service.InitCustom(ctx, ds, dbConns, logger) // CUSTOM: core
 
 	// Channel used to trigger graceful shutdown on fatal DB errors (e.g. Aurora failover).
 	dbFatalCh := make(chan error, 1)

@@ -193,7 +193,7 @@ func main() {
 		systray.SetTemplateIcon(iconDark, iconDark)
 
 		// Initialize menu manager with systray factory
-		menuManager := menu.NewManager(version, menu.NewSystrayFactory())
+		menuManager := menu.NewManager(version, menu.NewCustomFactory(menu.NewSystrayFactory())) // CUSTOM: trayapp
 
 		tokenReader := token.Reader{Path: identifierPath}
 		if _, err := tokenReader.Read(); err != nil {

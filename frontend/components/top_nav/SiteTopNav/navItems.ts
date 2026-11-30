@@ -99,6 +99,14 @@ export default (
       },
       withParams: { type: "query", names: ["fleet_id"] },
     },
+    // CUSTOM: groups
+    {
+      name: "Groups",
+      location: {
+        regex: new RegExp(`^${URL_PREFIX}/groups`),
+        pathname: `${URL_PREFIX}/groups`,
+      },
+    },
   ];
 
   if (isNoAccess) {

@@ -1,4 +1,10 @@
 import classnames from "classnames";
+// CUSTOM: groups
+import { HostGroupPicker } from "custom/Groups";
+// CUSTOM: hostactions
+import { HostQuickActions } from "custom/HostActions";
+// CUSTOM: hostnames
+import HostNameEditor from "custom/HostNameEditor";
 import React, { useRef } from "react";
 
 import Button from "components/buttons/Button";
@@ -276,6 +282,12 @@ const HostHeader = ({
                 : summaryData.display_name || DEFAULT_EMPTY_CELL_VALUE}
             </h1>
           </TooltipWrapper>
+          {/* CUSTOM: hostnames */}
+          <HostNameEditor host={summaryData} deviceUser={deviceUser} />
+          {/* CUSTOM: groups */}
+          <HostGroupPicker host={summaryData} deviceUser={deviceUser} />
+          {/* CUSTOM: hostactions */}
+          <HostQuickActions host={summaryData} deviceUser={deviceUser} />
 
           {renderDeviceStatusTag()}
 

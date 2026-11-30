@@ -53,7 +53,7 @@ func listActivitiesEndpoint(ctx context.Context, request any, svc api.Service) p
 
 	return api_http.ListActivitiesResponse{
 		Meta:       meta,
-		Activities: activities,
+		Activities: api.ApplyCustomActivityOverlay(ctx, activities), // CUSTOM: hostnames
 	}
 }
 
@@ -68,6 +68,6 @@ func listHostPastActivitiesEndpoint(ctx context.Context, request any, svc api.Se
 
 	return api_http.ListHostPastActivitiesResponse{
 		Meta:       meta,
-		Activities: activities,
+		Activities: api.ApplyCustomActivityOverlay(ctx, activities), // CUSTOM: hostnames
 	}
 }

@@ -272,6 +272,7 @@ func (svc *Service) EnrollOsquery(ctx context.Context, enrollSecret, hostIdentif
 		recordErrorDetail(ctx, err)
 		return "", newOsqueryErrorWithInvalidNode("save enroll failed")
 	}
+	customGroupsOnEnroll(ctx, host.ID, enrollSecret) // CUSTOM: groups
 
 	// Raise the report cap for the new host right away so its first results are not rejected
 	// while the cached host count waits for the cleanup cron to refresh it.

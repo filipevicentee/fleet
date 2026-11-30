@@ -1,0 +1,5 @@
+// CUSTOM: addhosts. Our Windows command is longer than Fleet's (which fits the dialog's
+// three-line box), and the box cannot be resized or scrolled into view at a glance.
+.platform-wrapper__installer-input-msi .input-field__textarea {
+  min-height: 132px;
+}
