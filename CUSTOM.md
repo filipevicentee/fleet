@@ -14,6 +14,7 @@ backend feature adds a line there, not another hook in Fleet's files.
 |------|------|---------|
 | `cmd/fleet/serve.go` | `service.InitCustom(ctx, ds, dbConns, logger) // CUSTOM: core` | Start every custom feature (tables, background jobs, DB + authz for endpoints) |
 | `server/service/handler.go` | `attachCustomRoutes(ue) // CUSTOM: core` | Register every custom endpoint (after `ue.HandlerRegistry = registry`) |
+| `server/service/orbit.go` (`SaveHostScriptResult`) | `customOnScriptResult(ctx, hsr) // CUSTOM: core` (right after the error check of `svc.ds.SetHostScriptExecutionResult`) | Tells our code that a device reported a script's result. Hands over and returns at once (the work runs in the background and can never fail the device's request). Without it no recovery key is stored and automatic runs are only followed up by the once-a-minute catch-up |
 | `frontend/index.scss` | `@import "custom/**/*.scss"; // CUSTOM: core …` (must stay the LAST line) | Load every `frontend/custom/**/_styles.scss`, after Fleet's styles so ours can override |
 
 ## Feature: hostnames (custom host display names)
@@ -83,64 +84,189 @@ Hooks in upstream files:
 Our card accepts all of Fleet's User card props, so if Fleet adds or renames one,
 TypeScript fails the build instead of silently breaking.
 
-## Feature: bitlocker (BitLocker + recovery key escrow, Windows)
+## Core, continued: shared state of the newer backend features
 
-No hooks in upstream files: built only on Fleet free scripts, policies and the REST API.
-See `custom/bitlocker/README.md`.
+`server/service/custom.go` also holds what notifications, script runs, the recovery key
+store and policy automation share: `InitCustomCore` (called from `InitCustom`), their
+tables' creation, ONE background loop (`customCoreLoop`, a pass a minute, each step
+independent and panic-safe, a MySQL `GET_LOCK` so two servers on one database never both
+act), `customCoreAuthorize` (first check of every endpoint of these features), and
+`custom_settings (name PK, value)` for the few values they keep (the automation switch,
+the new-device watermark, "old keys imported").
 
-- `custom/bitlocker/bitlocker-escrow.ps1` — Fleet script (enable BitLocker, escrow encrypted recovery password, rotate)
-- `custom/bitlocker/bitlocker-policies.yml` — "BitLocker is on (C:)", "BitLocker key protectors are ours (C:)"
-- `custom/bitlocker/fleet-bitlocker-recovery` — IT recovery tool (decrypts locally; `--backup` saves all encrypted keys to files)
-- `custom/bitlocker/test_recovery.py` — tests for the tool
-- `custom/escrow/escrow.crt` — public escrow certificate (also for FileVault later). The private key is never in the repo or on the Fleet server.
+`frontend/custom/Quiet.tsx` is the error boundary every small piece embedded in a Fleet
+screen is wrapped in (it renders nothing if it breaks).
 
-## Feature: recoverykeys (recovery key card on the host page)
+## Feature: bitlocker + recoverykeys (BitLocker, Fleet's own recovery key store)
 
-Shows a Windows host's escrowed BitLocker recovery key in Fleet's UI: blurred placeholder,
-"Show key" and "Copy key". The server decrypts with the escrow key pair it is given through
-environment variables (decision 2026-11-23: one-click reveal, so the private key IS on the
-server). Every reveal is recorded; a reveal that can't be recorded is refused.
+Reworked 2026-12-02. The BitLocker script is built into the server, and keys are kept in
+our own table instead of only in Fleet's script results. See `custom/bitlocker/README.md`.
+
+How a key gets in, and why in these steps:
+
+1. The server queues `custom_scripts/bitlocker-escrow.ps1` on a device (a policy failed, or
+   a button). If Fleet does not hold the device's key, the script prints it, encrypted to
+   the server's escrow certificate. It removes nothing.
+2. The result arrives (the `customOnScriptResult` hook). The key is stored in
+   `custom_recovery_key_store` only if (a) the run is one our server queued with that
+   script, (b) the server can open the ciphertext, (c) the one-time value of that run is
+   inside the encrypted part, and (d) the key ID does not already have another recovery
+   password. (b)–(d) exist because the certificate is public: without them anyone able to
+   run a script could have a block copied from another device's script results stored as
+   that device's key (security review 2026-12-02).
+3. The server queues `custom_scripts/bitlocker-confirm.ps1`: "Fleet holds key X, for the
+   enrolment with fingerprint F" (F = SHA-256 of the host's orbit node key). Only that
+   script removes the device's other recovery passwords, and it writes the note the
+   "Recovery key is stored in Fleet" policy reads (`HKLM\SOFTWARE\FleetCustom\RecoveryKey`).
+4. When the confirm result arrives the key counts as confirmed and older keys as replaced.
+
+A device that is deleted from Fleet and enrolls again gets a NEW host record and is never
+given the old record's key (decision 2026-11-30, after a security review of the opposite:
+"the same computer" can only be told by the hardware UUID or serial the device itself
+reports). Its script sends the key again, to the new record. Keys of deleted devices stay
+in the store as the **archive**, which only global admins can search and open.
 
 Our files:
 
-- `server/service/custom_recovery_keys.go` — escrow parsing, decryption, endpoints, view log
-- `server/service/custom_recovery_keys_test.go`, `custom_recovery_keys_mysql_test.go` — tests
+- `server/service/custom_scripts/bitlocker-escrow.ps1`, `bitlocker-confirm.ps1` — the two device scripts, embedded in the server binary
+- `server/service/custom_scripts.go` — built-in scripts, queueing a script through Fleet's own datastore method, our record of every run, what happens when a run ends, the activity-feed overlay (see "scripts" below)
+- `server/service/custom_recovery_keys.go` — the store, taking a key in, confirming, reveal, "Replace key", the archive, the one-time import of keys from the first version
+- `server/service/custom_scripts_powershell_test.go` — runs both scripts in real Windows PowerShell against a pretend disk (skipped where there is no `powershell.exe`)
+- `server/service/custom_recovery_keys_test.go`, `custom_recovery_keys_mysql_test.go`, `custom_core_helpers_test.go` — tests
 - `server/service/testdata/custom_recovery_keys/` — throwaway key pair + real-format output
-- `frontend/custom/RecoveryKeyCard/` — card, API client, Jest tests
+- `frontend/custom/RecoveryKeyCard/` — host-page card, archive page, API client, Jest tests
+- `custom/bitlocker/` — policies, README, the command-line recovery tool and its tests
+- `custom/escrow/escrow.crt` — public escrow certificate (reference copy; the scripts get the certificate from the key pair the server was given)
 
 Hooks in upstream files:
 
 | File | Hook | Purpose |
 |------|------|---------|
-| (core) | `InitCustomRecoveryKeys` and `attachCustomRecoveryKeyRoutes`, called from `custom.go` | Load the escrow key, create the view log table, register the endpoints |
+| (core) | `InitCustomRecoveryKeys`, `InitCustomCore`, `attachCustomRecoveryKeyRoutes`, called from `custom.go`; the `customOnScriptResult` hook in `orbit.go` | Load the escrow key, create the tables, register the endpoints, take keys in |
 | `frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx` | `// CUSTOM: recoverykeys` + `import RecoveryKeyCard from "custom/RecoveryKeyCard";` (top of imports) | Import |
 | `frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx` | `{/* CUSTOM: recoverykeys */}` + `<RecoveryKeyCard host={host} className={defaultCardClass} />` (before `<LabelsCard`) | The card (renders only for Windows hosts) |
+| `frontend/router/index.tsx` | `// CUSTOM: recoverykeys` + `const LazyCustomRecoveryKeyArchivePage = lazyPage(...)` | Archive page, loaded on demand |
+| `frontend/router/index.tsx` | `{/* CUSTOM: recoverykeys */}` + `<Route path="recovery-keys/archive" component={LazyCustomRecoveryKeyArchivePage} />` | `/recovery-keys/archive` |
 
-Server configuration (environment variables of the Fleet server; without them the card
-shows the key's status but cannot reveal it):
+Server configuration (environment variables of the Fleet server). Since the rework the
+whole feature needs them: without the key pair the script cannot be built and no key is
+stored or shown.
 
 - `CUSTOM_ESCROW_PFX_FILE` — path to `escrow.pfx` inside the container
 - `CUSTOM_ESCROW_PFX_PASSPHRASE` — its passphrase
 
 Custom tables:
 
-- `custom_recovery_key_views (id, host_id, recovery_key_id, user_id, user_email, viewed_at)` — one row per reveal
+- `custom_recovery_key_store (id, host_id, platform, recovery_key_id, volume, cms, escrowed_at, execution_id, stored_at, confirm_run_id, confirmed_at, superseded_at, host_name, host_hostname, host_serial, host_uuid, computer)` — one row per key; `cms` is ciphertext only; the `host_*` columns are a copy of the device's names, refreshed every minute while the device exists, so a key can be found after its device was deleted. `platform` is there for FileVault later.
+- `custom_recovery_key_views (id, host_id, recovery_key_id, user_id, user_email, viewed_at)` — one row per key shown
 
-Reads (read-only) Fleet's `host_script_results`: the newest finished run of a host whose
-output contains `FLEET-BITLOCKER-ESCROW v1` and an encrypted block.
-
-Only the host record's own runs are read. A device that is deleted from Fleet and enrolls
-again gets a NEW host record (new ID), and the card then shows no key although the old
-record's script outputs are still in the database (Fleet sets `host_deleted_at`, the rows
-stay). That is deliberate (decision 2026-11-30, after a security review of the opposite):
-"the same computer" can only be told by the hardware UUID or serial the device itself
-reports, so carrying the key over would offer a deleted (for example stolen) laptop's key
-to any device claiming its identity. The card says so, and the script has to run again.
+Reads (read-only) Fleet's `host_script_results`, once: the import of keys the first version
+left there.
 
 Custom API endpoints:
 
-- `GET /api/latest/fleet/custom/hosts/{id}/recovery_key` → status without the password: `{configured, available, recovery_key_id, volume, escrowed_at, last_viewed_at, last_viewed_by}` (host read access)
-- `POST /api/latest/fleet/custom/hosts/{id}/recovery_key/reveal` → `{recovery_key_id, recovery_password, ...}` and records the view (host write access: admin, maintainer)
+- `GET /api/latest/fleet/custom/hosts/{id}/recovery_key` → `{configured, keys: [{recovery_key_id, volume, stored_at, confirmed}], busy, last_viewed_at, last_viewed_by}`; never a password (host read access). Two keys while one is being replaced.
+- `POST /api/latest/fleet/custom/hosts/{id}/recovery_key/reveal` → the keys with their passwords; records the view and a "Recovery key shown" notification (host write access AND the right to run scripts: admin, maintainer)
+- `POST /api/latest/fleet/custom/hosts/{id}/recovery_key/run` body `{"replace": bool}` → runs the built-in script: store the key, or with `replace` make a new one (the right to run scripts on the host). Refused while one of the two BitLocker scripts is under way on the device.
+- `GET /api/latest/fleet/custom/recovery_keys/archive?query=` → keys of deleted devices (global admin only)
+- `POST /api/latest/fleet/custom/recovery_keys/archive/{id}/reveal` → one of them; recorded like any reveal (global admin only)
+
+## Feature: scripts (scripts our server runs by itself)
+
+`server/service/custom_scripts.go`. Every script our features run goes through
+`customQueueScript`: Fleet's own checks for "Run script" (scripts switched off, agent
+without scripts, plain osquery), then Fleet's `ds.NewHostScriptExecutionRequest`, then a
+row in `custom_script_runs`. So a run reaches the device, shows in the host's activity and
+can be canceled like any other script. No policy ID is set on the runs: Fleet's own policy
+automation code (Premium) never sees them.
+
+When a run ends (`customScriptRunFinished`, from the hook; `customScriptRunsCatchUp`, once
+a minute, for results we were not told about, follow-ups that did not finish, and runs
+canceled in Fleet): the run is claimed (`finished_at`), followed up (recovery keys, "Script
+failed" notification or its closing, a refetch request so the device's policies show the
+effect within minutes), then marked `handled_at`.
+
+In the activity feed a run of ours gets its script's name, and "Fleet" as the one who ran
+it when nobody clicked (`customOverlayScriptRuns`, chained into the existing activity
+overlay; stored activities are not changed).
+
+- Table: `custom_script_runs (id, host_id, host_name, script, script_name, source, policy_id, policy_name, user_email, execution_id, queued_at, finished_at, exit_code, summary, nonce, handled_at)`. `script` is `builtin:<name>` or `saved:<id of a saved script>`; `source` is `policy`, `system` or `user`; `summary` is one line of the output (the `ERROR:` line of a failed run).
+- Endpoint: `GET /api/latest/fleet/custom/script_runs` → the newest 500 runs (whoever may list hosts)
+
+## Feature: automation (what happens when a device fails a policy)
+
+Each policy is set to: check only (stock Fleet), notify, or run a script and notify if the
+device still fails afterwards. Our own engine on our own tables; Fleet's policy automations
+(Premium) are neither used nor switched on. Rules are in the header of
+`server/service/custom_automation.go`; the ones that are easy to get wrong:
+
+- Only a failing answer starts anything. A script runs for a device that is online and
+  reported its policies in the last 6 hours.
+- After a run: wait until the script finished and the policy's waiting time is over, ask
+  the device to report, and judge it on THAT report (`hosts.policy_updated_at` after the
+  end of the waiting time; `policy_membership.updated_at` only changes when the answer
+  changes, so it cannot be used for this).
+- One run per device when several policies want the same script (the second joins the run
+  that is queued or running; for the BitLocker script also a confirmation that is on its way).
+- A run canceled in Fleet means "not on this device": nothing more is tried for that failure.
+- When the device passes, everything about the failure is forgotten.
+- A script a policy can run: the built-in BitLocker script, or a saved script (`.ps1` for
+  Windows, `.sh` for macOS; Controls → Scripts). Only Windows and macOS devices get scripts.
+
+Our files: `server/service/custom_automation.go`, `custom_automation_mysql_test.go`,
+`custom_notifications_test.go` (hook test), `frontend/custom/PolicyAutomation/` ("On
+failure" column, dialog, API client, Jest tests).
+
+| File | Hook | Purpose |
+|------|------|---------|
+| (core) | `attachCustomAutomationRoutes`, the loop step `customAutomationRun` (every minute) and `customAutomationNoAnswer` (every 10 minutes) in `custom.go` | Endpoints and engine |
+| `frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx` | `// CUSTOM: automation` + `import { policyAutomationColumn } from "custom/PolicyAutomation";` | Import |
+| same file | `policyAutomationColumn as IDataColumn, // CUSTOM: automation` (after the groups column) | "On failure" column; click opens the dialog (admins, maintainers) |
+
+Custom tables:
+
+- `custom_policy_automations (policy_id PK, action, script_windows, script_macos, attempts, wait_minutes, when_exhausted, paused, updated_by, updated_at)`
+- `custom_policy_automation_state (policy_id, host_id, attempts_used, last_run_id, status)` — what the engine remembers about a device that is failing a policy now
+- `custom_policy_no_answer (policy_id, host_id, since, notified)` — online devices without an answer for a policy that applies to them
+
+Reads (read-only) Fleet's `policy_membership`, `policies`, `hosts`, `host_seen_times`, `scripts`.
+
+Custom API endpoints:
+
+- `GET /api/latest/fleet/custom/automation` → `{enabled, policies: {id: settings}, scripts: [...]}` (whoever may read policies)
+- `PUT /api/latest/fleet/custom/automation` body `{"enabled": bool}` → the one switch for all automatic script runs (policy write access: admin, maintainer)
+- `PUT /api/latest/fleet/custom/automation/policies/{id}` → a policy's settings (policy write access)
+
+## Feature: notifications (the Notifications page)
+
+Things IT should know about, written by our own features into our own table. Needs
+attention, and stays open until the problem is gone or someone marks it as done: "Policy
+failed", "Fix did not help", "Script failed", "Check not answering" (at most one open entry
+per device and subject: the unique `open_key`). A record to read: "Recovery key shown",
+"New device added" (new host records are read in ID order from a watermark; no hook in the
+enrollment code).
+
+Our files: `server/service/custom_notifications.go`, `custom_notifications_test.go`,
+`frontend/custom/Notifications/` (page with the tabs "Notifications" and "Automatic runs",
+the open count in the top menu, API client, styles, Jest tests, `testHandlers.ts`).
+
+| File | Hook | Purpose |
+|------|------|---------|
+| (core) | `attachCustomNotificationRoutes`, the loop step `customNotifyNewDevices` in `custom.go` | Endpoints, new-device watcher |
+| `frontend/components/top_nav/SiteTopNav/navItems.ts` | `// CUSTOM: notifications` + the `{ name: "Notifications", ... }` item (after the Groups item) | "Notifications" in the top menu |
+| `frontend/components/top_nav/SiteTopNav/SiteTopNav.tsx` | `// CUSTOM: notifications` + `import { customNavName } from "custom/Notifications/NavBadge";` (line 2–3; the import sorter requires this position) | Import (directly from the file, so the page itself stays out of the main bundle) |
+| same file | `{customNavName(name) /* CUSTOM: notifications */}` (was `{name}`; 2 places: the entry while its page is open, and while another one is) | The open count next to the entry's name; every other entry is unchanged |
+| `frontend/router/index.tsx` | `// CUSTOM: notifications` + `const LazyCustomNotificationsPage = lazyPage(...)` | Page, loaded on demand |
+| `frontend/router/index.tsx` | `{/* CUSTOM: notifications */}` + the two `<Route>`s `notifications` and `notifications/runs` | `/notifications`, `/notifications/runs` |
+| `frontend/test/default-handlers.ts` | `// CUSTOM: notifications` + `import customNotificationHandlers from "custom/Notifications/testHandlers";` and `...customNotificationHandlers, // CUSTOM: notifications` | Default answers for our endpoints in Fleet's own Jest suites |
+
+Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, open_key, created_at, closed_at, closed_by)`.
+
+Custom API endpoints:
+
+- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all` → the newest 500, and `open_count` (whoever may list hosts)
+- `GET /api/latest/fleet/custom/notifications/count` → `{open}` for the top menu
+- `POST /api/latest/fleet/custom/notifications/{id}/done` (policy write access: admin, maintainer)
 
 ## Feature: addhosts (our installer command in the Add hosts dialog)
 

@@ -1,4 +1,6 @@
 import classnames from "classnames";
+// CUSTOM: notifications
+import { customNavName } from "custom/Notifications/NavBadge";
 import React, { useContext, useState, useEffect } from "react";
 import { Link } from "react-router";
 
@@ -218,7 +220,7 @@ const SiteTopNav = ({
               className={`${navItemBaseClass}__name`}
               data-text={navItem.name}
             >
-              {name}
+              {customNavName(name) /* CUSTOM: notifications */}
             </span>
           </Link>
         </li>
@@ -250,7 +252,7 @@ const SiteTopNav = ({
               className={`${navItemBaseClass}__name`}
               data-text={navItem.name}
             >
-              {name}
+              {customNavName(name) /* CUSTOM: notifications */}
             </span>
           </Link>
         )}

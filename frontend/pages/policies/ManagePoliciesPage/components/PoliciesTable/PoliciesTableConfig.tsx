@@ -5,6 +5,8 @@
 import classnames from "classnames";
 // CUSTOM: groups
 import { policyGroupsColumn } from "custom/Groups";
+// CUSTOM: automation
+import { policyAutomationColumn } from "custom/PolicyAutomation";
 import { millisecondsToHours, millisecondsToMinutes } from "date-fns";
 import React from "react";
 
@@ -337,6 +339,7 @@ const generateTableHeaders = (
       },
     },
     policyGroupsColumn as IDataColumn, // CUSTOM: groups
+    policyAutomationColumn as IDataColumn, // CUSTOM: automation
     {
       title: "Automations",
       Header: "Automations",

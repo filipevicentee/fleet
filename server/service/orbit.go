@@ -1481,6 +1481,7 @@ func (svc *Service) SaveHostScriptResult(ctx context.Context, result *fleet.Host
 	if err != nil {
 		return ctxerr.Wrap(ctx, err, "save host script result")
 	}
+	customOnScriptResult(ctx, hsr) // CUSTOM: core
 
 	var isNotification bool
 	if hsr != nil && isNotificationScript(hsr) {

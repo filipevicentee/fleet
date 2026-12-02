@@ -135,6 +135,21 @@ class RecoveryToolTest(unittest.TestCase):
         self.assertIn("{NEW00000}", res.stdout)
         self.assertIn(PASSWORD, res.stdout)
 
+    def test_finds_runs_of_the_built_in_script(self):
+        # Since the script is built into our Fleet server, its runs carry that name; other
+        # scripts' output is never looked at, whatever it contains.
+        self.fleet.add_host(7, "PC-A")
+        self.fleet.add_run(7, "by-hand", self.escrow_output("{OLD00000}", password="000000-" * 7 + "000000"))
+        self.fleet.add_run(7, "built-in", self.escrow_output("{NEW00000}"),
+                           script="BitLocker: turn on and store the recovery key")
+        self.fleet.add_run(7, "confirm", "FLEET-BITLOCKER-CONFIRMED v1\nrecovery_key_id: {NEW00000}\n",
+                           script="BitLocker: confirm the stored recovery key")
+        self.fleet.add_run(7, "other", self.escrow_output("{FAKE0000}"), script="something-else.ps1")
+        res = self.tool("PC-A")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("{NEW00000}", res.stdout)
+        self.assertIn(PASSWORD, res.stdout)
+
     def test_falls_back_when_newest_run_did_not_escrow(self):
         self.fleet.add_host(7, "PC-A")
         self.fleet.add_run(7, "ok", self.escrow_output("{AAAA1111}"))

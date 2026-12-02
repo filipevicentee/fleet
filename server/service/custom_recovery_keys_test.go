@@ -1,6 +1,9 @@
 package service
 
-// CUSTOM: recoverykeys. Unit tests for showing escrowed recovery keys in the UI.
+// CUSTOM: recoverykeys. Unit tests for the recovery key store: the formats the scripts
+// write, the scripts the server builds, the routes and the hooks. What needs a database
+// is in custom_recovery_keys_mysql_test.go; what needs a device is in
+// custom_scripts_powershell_test.go.
 // These tests swap package-level state, so they must not call t.Parallel().
 
 import (
@@ -11,7 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
+	"encoding/pem"
 	"log/slog"
 	"math/big"
 	"net/http/httptest"
@@ -21,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fleetdm/fleet/v4/server/authz"
 	"github.com/fleetdm/fleet/v4/server/config"
 	"github.com/fleetdm/fleet/v4/server/contexts/viewer"
 	"github.com/fleetdm/fleet/v4/server/fleet"
@@ -40,46 +42,6 @@ const (
 	customTestFixtureKeyID      = "{AAAAAAAA-1111-2222-3333-444444444444}"
 	customTestRecoveryPassword  = "111111-222222-333333-444444-555555-666666-777777-888888"
 )
-
-type fakeCustomRecoveryKeyView struct {
-	hostID uint
-	keyID  string
-	userID uint
-	email  string
-}
-
-type fakeCustomRecoveryKeyStore struct {
-	outputs map[uint][]customEscrowOutput // newest first
-	views   []fakeCustomRecoveryKeyView
-	logErr  error
-}
-
-func (f *fakeCustomRecoveryKeyStore) ensureTable(context.Context) error { return nil }
-
-func (f *fakeCustomRecoveryKeyStore) escrowOutputs(_ context.Context, hostID uint, limit int) ([]customEscrowOutput, error) {
-	out := f.outputs[hostID]
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
-}
-
-func (f *fakeCustomRecoveryKeyStore) logView(_ context.Context, hostID uint, keyID string, userID uint, email string) error {
-	if f.logErr != nil {
-		return f.logErr
-	}
-	f.views = append(f.views, fakeCustomRecoveryKeyView{hostID, keyID, userID, email})
-	return nil
-}
-
-func (f *fakeCustomRecoveryKeyStore) lastView(_ context.Context, hostID uint, keyID string) (*customRecoveryKeyView, error) {
-	for i := len(f.views) - 1; i >= 0; i-- {
-		if f.views[i].hostID == hostID && f.views[i].keyID == keyID {
-			return &customRecoveryKeyView{UserEmail: f.views[i].email, ViewedAt: time.Now()}, nil
-		}
-	}
-	return nil, nil
-}
 
 // newCustomTestEscrowKey makes a throwaway escrow key pair.
 func newCustomTestEscrowKey(t *testing.T) *customEscrowKey {
@@ -100,12 +62,20 @@ func newCustomTestEscrowKey(t *testing.T) *customEscrowKey {
 	return &customEscrowKey{cert: cert, key: key}
 }
 
-// customTestEscrowOutput builds script output like bitlocker-escrow.ps1 prints, with the
-// secret encrypted to k. headerKeyID lets a test make the clear-text ID disagree.
+// customTestEscrowOutput builds script output like the first version of the escrow script
+// printed (no one-time value), with the secret encrypted to k. headerKeyID lets a test
+// make the clear-text ID disagree.
 func customTestEscrowOutput(t *testing.T, k *customEscrowKey, keyID, headerKeyID, password string) string {
+	return customTestEscrowOutputFor(t, k, keyID, headerKeyID, password, "")
+}
+
+// customTestEscrowOutputFor builds script output like the escrow script prints in a run
+// that carries the given one-time value.
+func customTestEscrowOutputFor(t *testing.T, k *customEscrowKey, keyID, headerKeyID, password, nonce string) string {
 	t.Helper()
 	payload, err := json.Marshal(customEscrowSecret{
 		Computer: "DESKTOP-TEST", Volume: "C:", RecoveryKeyID: keyID, RecoveryPassword: password, CreatedAt: "2026-11-23T12:00:00Z",
+		Nonce: nonce,
 	})
 	require.NoError(t, err)
 	der, err := pkcs7.Encrypt(payload, []*x509.Certificate{k.cert})
@@ -121,47 +91,23 @@ func customTestEscrowOutput(t *testing.T, k *customEscrowKey, keyID, headerKeyID
 		"\n-----END CMS-----\r\nstatus: volume=FullyEncrypted protection=On\r\n"
 }
 
-func setupCustomRecoveryKeysForTest(t *testing.T, key *customEscrowKey) (*fakeCustomRecoveryKeyStore, *mock.Store) {
-	t.Helper()
-	az, err := authz.NewAuthorizer()
-	require.NoError(t, err)
-	ds := new(mock.Store)
-	ds.HostLiteFunc = func(ctx context.Context, id uint) (*fleet.Host, error) {
-		if id == 1 || id == 2 {
-			return &fleet.Host{ID: id, Hostname: "DESKTOP-TEST", Platform: "windows"}, nil
-		}
-		return nil, newNotFoundError()
-	}
-	store := &fakeCustomRecoveryKeyStore{outputs: map[uint][]customEscrowOutput{}}
-	old, oldReady := customRecoveryKeys, customRecoveryKeyViewsReady.Load()
-	customRecoveryKeys.store = store
-	customRecoveryKeys.ds = ds
-	customRecoveryKeys.authz = az
-	customRecoveryKeys.logger = slog.New(slog.DiscardHandler)
-	customRecoveryKeys.key = key
-	customRecoveryKeyViewsReady.Store(true)
-	t.Cleanup(func() {
-		customRecoveryKeys = old
-		customRecoveryKeyViewsReady.Store(oldReady)
-	})
-	return store, ds
-}
-
 // The Go code must read what the real tools write: an OpenSSL-made .pfx and a CMS block
-// produced by bitlocker-escrow.ps1's own function on Windows PowerShell 5.1.
+// produced by the escrow script's own function on Windows PowerShell 5.1.
 func TestCustomRecoveryKeysRealFormats(t *testing.T) {
 	key, err := customLoadEscrowKey(filepath.Join(customTestFixtureDir, "escrow-test.pfx"), customTestFixturePassphrase)
 	require.NoError(t, err)
 	out, err := os.ReadFile(filepath.Join(customTestFixtureDir, "escrow-output.txt"))
 	require.NoError(t, err)
 
-	escrow := customParseEscrow(customEscrowOutput{ExecutionID: "e1", Output: string(out)})
+	escrow := customParseEscrow(string(out))
 	require.NotNil(t, escrow)
 	assert.Equal(t, customTestFixtureKeyID, escrow.KeyID)
 	assert.Equal(t, "C:", escrow.Volume)
 	assert.Equal(t, "2026-11-23T12:00:00Z", escrow.EscrowedAt)
+	assert.Equal(t, "DESKTOP-FIXTURE", escrow.Computer)
+	assert.Regexp(t, customBitLockerKeyIDRE, escrow.KeyID)
 
-	secret, err := key.open(escrow)
+	secret, err := key.open(escrow.KeyID, escrow.cms)
 	require.NoError(t, err)
 	assert.Equal(t, customTestRecoveryPassword, secret.RecoveryPassword)
 	assert.Equal(t, "DESKTOP-FIXTURE", secret.Computer)
@@ -172,10 +118,9 @@ func TestCustomRecoveryKeysRealFormats(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestCustomParseAndFindEscrow(t *testing.T) {
+func TestCustomParseEscrow(t *testing.T) {
 	key := newCustomTestEscrowKey(t)
 	good := customTestEscrowOutput(t, key, "{NEW}", "{NEW}", customTestRecoveryPassword)
-	older := customTestEscrowOutput(t, key, "{OLD}", "{OLD}", "000000-000000-000000-000000-000000-000000-000000-000000")
 
 	for name, output := range map[string]string{
 		"no marker":         "hello",
@@ -184,154 +129,119 @@ func TestCustomParseAndFindEscrow(t *testing.T) {
 		"cms not base64":    "FLEET-BITLOCKER-ESCROW v1\nrecovery_key_id: {X}\n-----BEGIN CMS-----\n!!!\n-----END CMS-----\n",
 		"no key id":         strings.Replace(good, "recovery_key_id: {NEW}", "", 1),
 	} {
-		assert.Nil(t, customParseEscrow(customEscrowOutput{Output: output}), name)
+		assert.Nil(t, customParseEscrow(output), name)
 	}
 
-	store := &fakeCustomRecoveryKeyStore{outputs: map[uint][]customEscrowOutput{
-		1: {{ExecutionID: "failed", Output: "FLEET-BITLOCKER-ESCROW v1\r\nERROR: something"}, {ExecutionID: "new", Output: good}, {ExecutionID: "old", Output: older}},
-	}}
-	// The newest run has the marker but no key: the newest run that escrowed a key is used.
-	escrow, err := customFindEscrow(t.Context(), store, 1)
-	require.NoError(t, err)
+	// Lines before and after the block (what the script prints around it) do not matter.
+	escrow := customParseEscrow("recovery_key: something\r\n" + good + "recovery_key: new key; waiting for Fleet to confirm\r\n")
 	require.NotNil(t, escrow)
-	assert.Equal(t, "new", escrow.ExecutionID)
 	assert.Equal(t, "{NEW}", escrow.KeyID)
-
-	escrow, err = customFindEscrow(t.Context(), store, 2)
+	assert.Equal(t, "DESKTOP-TEST", escrow.Computer)
+	secret, err := key.open(escrow.KeyID, escrow.cms)
 	require.NoError(t, err)
-	assert.Nil(t, escrow)
+	assert.Equal(t, customTestRecoveryPassword, secret.RecoveryPassword)
 
 	// A changed clear-text key ID is detected when the content is opened.
-	tampered := customParseEscrow(customEscrowOutput{Output: customTestEscrowOutput(t, key, "{REAL}", "{FAKE}", customTestRecoveryPassword)})
+	tampered := customParseEscrow(customTestEscrowOutput(t, key, "{REAL}", "{FAKE}", customTestRecoveryPassword))
 	require.NotNil(t, tampered)
-	_, err = key.open(tampered)
+	_, err = key.open(tampered.KeyID, tampered.cms)
 	require.ErrorContains(t, err, "does not match")
 
 	// Content encrypted for another key pair cannot be opened.
-	other := newCustomTestEscrowKey(t)
-	_, err = other.open(mustParseCustomEscrow(t, good))
+	_, err = newCustomTestEscrowKey(t).open(escrow.KeyID, escrow.cms)
 	require.Error(t, err)
 }
 
-func mustParseCustomEscrow(t *testing.T, output string) *customEscrow {
-	t.Helper()
-	e := customParseEscrow(customEscrowOutput{Output: output})
-	require.NotNil(t, e)
-	return e
+// The scripts the server builds: the escrow script carries this server's certificate, and
+// nothing a device sends can end up as PowerShell code in the confirm script.
+func TestCustomBitLockerScriptRendering(t *testing.T) {
+	old := customRecoveryKeys
+	t.Cleanup(func() { customRecoveryKeys = old })
+
+	nonce := strings.Repeat("0f", 16)
+	customRecoveryKeys.key = nil
+	_, err := customRenderBitLockerEscrow(false, nonce)
+	var cannot customScriptCannotRun
+	require.ErrorAs(t, err, &cannot, "without an escrow key there is nothing to encrypt to")
+
+	key := newCustomTestEscrowKey(t)
+	customRecoveryKeys.key = key
+	script, err := customRenderBitLockerEscrow(false, nonce)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(script, "$Nonce = '"+nonce+"'\n"))
+	assert.NotContains(t, script, customEscrowCertificatePlaceholder)
+	assert.NotContains(t, script, "$ReplaceKey = $true")
+	block, _ := pem.Decode([]byte(script[strings.Index(script, "-----BEGIN CERTIFICATE-----"):]))
+	require.NotNil(t, block, "the certificate in the script must be readable")
+	assert.Equal(t, key.cert.Raw, block.Bytes, "the script encrypts to this server's certificate")
+	assert.Contains(t, script, customEscrowMarker, "the script prints the marker the server looks for")
+
+	replace, err := customRenderBitLockerEscrow(true, nonce)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(replace, "$Nonce = '"+nonce+"'\n$ReplaceKey = $true\n"))
+	assert.Equal(t, strings.TrimPrefix(script, "$Nonce = '"+nonce+"'\n"), strings.TrimPrefix(replace, "$Nonce = '"+nonce+"'\n$ReplaceKey = $true\n"))
+	for _, bad := range []string{"", "abc", strings.Repeat("0F", 16), strings.Repeat("0f", 15) + "'x", strings.Repeat("0f", 17)} {
+		_, err := customRenderBitLockerEscrow(false, bad)
+		require.Error(t, err, bad)
+	}
+
+	// Every run gets its own value, and it is recorded with the run.
+	jobA, err := customBitLockerEscrowJob(&fleet.Host{ID: 1, Platform: "windows"}, false)
+	require.NoError(t, err)
+	jobB, err := customBitLockerEscrowJob(&fleet.Host{ID: 1, Platform: "windows"}, true)
+	require.NoError(t, err)
+	assert.Regexp(t, customNonceRE, jobA.Nonce)
+	assert.NotEqual(t, jobA.Nonce, jobB.Nonce)
+	assert.Equal(t, customScriptBitLocker, jobA.Script)
+	assert.True(t, strings.HasPrefix(jobA.Contents, "$Nonce = '"+jobA.Nonce+"'\n"))
+	assert.Contains(t, jobB.Contents, "$ReplaceKey = $true\n")
+
+	enrollment := strings.Repeat("ab", 32)
+	confirm, err := customRenderBitLockerConfirm(customTestFixtureKeyID, enrollment)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(confirm, "$KeyId = '"+customTestFixtureKeyID+"'\n$Enrollment = '"+enrollment+"'\n"))
+	assert.Contains(t, confirm, customEscrowConfirmedMarker)
+
+	for _, keyID := range []string{
+		"", "{NEW}", "AAAAAAAA-1111-2222-3333-444444444444",
+		"{AAAAAAAA-1111-2222-3333-444444444444}'; Remove-Item C:\\ -Recurse; '",
+		"{AAAAAAAA-1111-2222-3333-44444444444'}", customTestFixtureKeyID + "\n",
+	} {
+		_, err := customRenderBitLockerConfirm(keyID, enrollment)
+		require.Error(t, err, keyID)
+	}
+	for _, bad := range []string{"", "abc", strings.Repeat("AB", 32), strings.Repeat("ab", 31) + "'x"} {
+		_, err := customRenderBitLockerConfirm(customTestFixtureKeyID, bad)
+		require.Error(t, err, bad)
+	}
+
+	// Both scripts stay well inside what Fleet stores for a script (script_contents.contents).
+	assert.Less(t, len(replace), 60000)
+	assert.Less(t, len(confirm), 60000)
 }
 
-func TestCustomRecoveryKeyEndpoints(t *testing.T) {
-	key := newCustomTestEscrowKey(t)
-	store, _ := setupCustomRecoveryKeysForTest(t, key)
-	store.outputs[1] = []customEscrowOutput{
-		{ExecutionID: "run2", Output: customTestEscrowOutput(t, key, "{KEY-2}", "{KEY-2}", customTestRecoveryPassword)},
-		{ExecutionID: "run1", Output: customTestEscrowOutput(t, key, "{KEY-1}", "{KEY-1}", "000000-000000-000000-000000-000000-000000-000000-000000")},
-	}
-	as := func(u *fleet.User) context.Context { return viewer.NewContext(t.Context(), viewer.Viewer{User: u}) }
-	status := func(t *testing.T, ctx context.Context, hostID uint) customRecoveryKeyStatusResponse {
-		resp, err := customGetRecoveryKeyStatusEndpoint(ctx, &customRecoveryKeyRequest{ID: hostID}, nil)
-		require.NoError(t, err)
-		return resp.(customRecoveryKeyStatusResponse)
-	}
-	reveal := func(t *testing.T, ctx context.Context, hostID uint) customRevealRecoveryKeyResponse {
-		resp, err := customRevealRecoveryKeyEndpoint(ctx, &customRecoveryKeyRequest{ID: hostID}, nil)
-		require.NoError(t, err)
-		return resp.(customRevealRecoveryKeyResponse)
-	}
+func TestCustomEnrollmentFingerprint(t *testing.T) {
+	assert.Empty(t, customEnrollmentFingerprint(nil))
+	assert.Empty(t, customEnrollmentFingerprint(&fleet.Host{}))
+	assert.Empty(t, customEnrollmentFingerprint(&fleet.Host{OrbitNodeKey: new("")}))
+	// What the device computes over its key file (see custom_scripts_powershell_test.go):
+	// the SHA-256 of exactly the key, in lower-case hex.
+	assert.Equal(t, "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+		customEnrollmentFingerprint(&fleet.Host{OrbitNodeKey: new("foo")}))
+	assert.Regexp(t, customSHA256HexRE, customEnrollmentFingerprint(&fleet.Host{OrbitNodeKey: new("any key")}))
+}
 
-	t.Run("status never contains the password", func(t *testing.T) {
-		resp := status(t, as(test.UserObserver), 1)
-		require.NoError(t, resp.Err)
-		assert.True(t, resp.Configured)
-		assert.True(t, resp.Available)
-		assert.Equal(t, "{KEY-2}", resp.RecoveryKeyID)
-		assert.Equal(t, "C:", resp.Volume)
-		assert.Nil(t, resp.LastViewedAt)
-		b, err := json.Marshal(resp)
-		require.NoError(t, err)
-		assert.NotContains(t, string(b), "111111")
-	})
-
-	t.Run("host without an escrowed key", func(t *testing.T) {
-		resp := status(t, as(test.UserAdmin), 2)
-		require.NoError(t, resp.Err)
-		assert.False(t, resp.Available)
-		assert.Empty(t, resp.RecoveryKeyID)
-
-		r := reveal(t, as(test.UserAdmin), 2)
-		assert.True(t, fleet.IsNotFound(r.Err))
-		assert.Empty(t, r.RecoveryPassword)
-	})
-
-	t.Run("observer cannot reveal", func(t *testing.T) {
-		r := reveal(t, as(test.UserObserver), 1)
-		var forbidden *authz.Forbidden
-		require.ErrorAs(t, r.Err, &forbidden)
-		assert.Empty(t, r.RecoveryPassword)
-		assert.Empty(t, store.views)
-	})
-
-	t.Run("no login", func(t *testing.T) {
-		r := reveal(t, t.Context(), 1)
-		require.Error(t, r.Err)
-		assert.Empty(t, r.RecoveryPassword)
-		assert.Empty(t, store.views)
-	})
-
-	t.Run("a reveal that cannot be recorded is refused", func(t *testing.T) {
-		store.logErr = errors.New("db down")
-		t.Cleanup(func() { store.logErr = nil })
-		r := reveal(t, as(test.UserAdmin), 1)
-		require.Error(t, r.Err)
-		assert.Empty(t, r.RecoveryPassword)
-	})
-
-	t.Run("maintainer reveals the newest key and the view is recorded", func(t *testing.T) {
-		r := reveal(t, as(test.UserMaintainer), 1)
-		require.NoError(t, r.Err)
-		assert.Equal(t, customTestRecoveryPassword, r.RecoveryPassword)
-		assert.Equal(t, "{KEY-2}", r.RecoveryKeyID)
-		require.Len(t, store.views, 1)
-		assert.Equal(t, fakeCustomRecoveryKeyView{hostID: 1, keyID: "{KEY-2}", userID: test.UserMaintainer.ID, email: test.UserMaintainer.Email}, store.views[0])
-
-		r = reveal(t, as(test.UserAdmin), 1)
-		require.NoError(t, r.Err)
-		require.Len(t, store.views, 2)
-
-		resp := status(t, as(test.UserObserver), 1)
-		require.NotNil(t, resp.LastViewedAt)
-		assert.Equal(t, test.UserAdmin.Email, resp.LastViewedBy)
-	})
-
-	t.Run("unknown host", func(t *testing.T) {
-		assert.True(t, fleet.IsNotFound(status(t, as(test.UserAdmin), 99).Err))
-		assert.True(t, fleet.IsNotFound(reveal(t, as(test.UserAdmin), 99).Err))
-	})
-
-	t.Run("key escrowed for another key pair", func(t *testing.T) {
-		before := len(store.views)
-		store.outputs[2] = []customEscrowOutput{{ExecutionID: "x", Output: customTestEscrowOutput(t, newCustomTestEscrowKey(t), "{K}", "{K}", customTestRecoveryPassword)}}
-		t.Cleanup(func() { delete(store.outputs, 2) })
-		r := reveal(t, as(test.UserAdmin), 2)
-		var bad *fleet.BadRequestError
-		require.ErrorAs(t, r.Err, &bad)
-		assert.Empty(t, r.RecoveryPassword)
-		assert.Len(t, store.views, before, "a failed reveal is not recorded as a view")
-	})
-
-	t.Run("server without the escrow key", func(t *testing.T) {
-		customRecoveryKeys.key = nil
-		t.Cleanup(func() { customRecoveryKeys.key = key })
-		resp := status(t, as(test.UserAdmin), 1)
-		require.NoError(t, resp.Err)
-		assert.False(t, resp.Configured)
-		assert.True(t, resp.Available)
-
-		r := reveal(t, as(test.UserAdmin), 1)
-		var bad *fleet.BadRequestError
-		require.ErrorAs(t, r.Err, &bad)
-		assert.Empty(t, r.RecoveryPassword)
-	})
+func TestCustomScriptSummary(t *testing.T) {
+	assert.Equal(t, "No TPM found.", customScriptSummary("status: x\r\nERROR: No TPM found.\r\nstatus: volume=FullyDecrypted\r\n", 1))
+	assert.Equal(t, "last line", customScriptSummary("first\n\nlast line\n\n", 0))
+	assert.Equal(t, "something went wrong", customScriptSummary("something went wrong\n", 2), "a failure without an ERROR line shows its last line")
+	assert.Equal(t, "The script ended with exit code -1 and printed nothing.", customScriptSummary("", -1))
+	assert.Empty(t, customScriptSummary("", 0))
+	// An ERROR line of a run that ended well is not the summary.
+	assert.Equal(t, "done", customScriptSummary("ERROR: ignored\ndone", 0))
+	long := customScriptSummary("ERROR: "+strings.Repeat("x", 1000), 1)
+	assert.LessOrEqual(t, len([]rune(long)), customScriptSummaryMaxLen)
+	assert.Equal(t, "a b c", customScriptSummary("ERROR: a\tb\x00c", 1), "control characters never reach the page")
 }
 
 // The card shows the server's error text, so Fleet must turn our errors into the right
@@ -342,8 +252,10 @@ func TestCustomRecoveryKeyErrorsOverHTTP(t *testing.T) {
 		status int
 		reason string
 	}{
-		{customRecoveryKeyNotFound{}, 404, "No recovery key has been escrowed for this host."},
-		{&fleet.BadRequestError{Message: "This Fleet server has no escrow key configured, so it cannot show recovery keys."}, 400, "no escrow key configured"},
+		{customRecoveryKeyNotFound{}, 404, "Fleet holds no recovery key for this device."},
+		{errCustomNoEscrowKey, 400, "no escrow key configured"},
+		{customScriptUserError(customScriptCannotRun{"Scripts are turned off on this device's agent."}), 422, "Scripts are turned off"},
+		{&fleet.ConflictError{Message: "The BitLocker script is already on its way to this device."}, 409, "already on its way"},
 	} {
 		rr := httptest.NewRecorder()
 		encodeError(t.Context(), c.err, rr)
@@ -352,21 +264,62 @@ func TestCustomRecoveryKeyErrorsOverHTTP(t *testing.T) {
 	}
 }
 
-func TestCustomRecoveryKeysNotInitialized(t *testing.T) {
-	old := customRecoveryKeys
-	customRecoveryKeys.store, customRecoveryKeys.ds, customRecoveryKeys.authz, customRecoveryKeys.key = nil, nil, nil, nil
-	t.Cleanup(func() { customRecoveryKeys = old })
+func TestCustomCoreNotInitialized(t *testing.T) {
+	old, oldReady := customCore, customCoreReady.Load()
+	customCore.db, customCore.ds, customCore.authz = nil, nil, nil
+	customCoreReady.Store(false)
+	t.Cleanup(func() {
+		customCore = old
+		customCoreReady.Store(oldReady)
+	})
 
 	ctx := viewer.NewContext(t.Context(), viewer.Viewer{User: test.UserAdmin})
-	resp, err := customRevealRecoveryKeyEndpoint(ctx, &customRecoveryKeyRequest{ID: 1}, nil)
-	require.NoError(t, err)
-	require.Error(t, resp.Error())
-	resp, err = customGetRecoveryKeyStatusEndpoint(ctx, &customRecoveryKeyRequest{ID: 1}, nil)
-	require.NoError(t, err)
-	require.Error(t, resp.Error())
+	for name, call := range map[string]func() (fleet.Errorer, error){
+		"key status": func() (fleet.Errorer, error) {
+			return customGetRecoveryKeyStatusEndpoint(ctx, &customRecoveryKeyRequest{ID: 1}, nil)
+		},
+		"key reveal": func() (fleet.Errorer, error) {
+			return customRevealRecoveryKeyEndpoint(ctx, &customRecoveryKeyRequest{ID: 1}, nil)
+		},
+		"key script": func() (fleet.Errorer, error) {
+			return customRunRecoveryKeyScriptEndpoint(ctx, &customRunRecoveryKeyScriptRequest{ID: 1}, nil)
+		},
+		"archive": func() (fleet.Errorer, error) {
+			return customListRecoveryKeyArchiveEndpoint(ctx, &customListRecoveryKeyArchiveRequest{}, nil)
+		},
+		"archive reveal": func() (fleet.Errorer, error) {
+			return customRevealArchivedRecoveryKeyEndpoint(ctx, &customArchivedRecoveryKeyRequest{ID: 1}, nil)
+		},
+		"notifications": func() (fleet.Errorer, error) {
+			return customListNotificationsEndpoint(ctx, &customListNotificationsRequest{}, nil)
+		},
+		"notification count": func() (fleet.Errorer, error) { return customCountNotificationsEndpoint(ctx, nil, nil) },
+		"notification done": func() (fleet.Errorer, error) {
+			return customDoneNotificationEndpoint(ctx, &customDoneNotificationRequest{ID: 1}, nil)
+		},
+		"script runs": func() (fleet.Errorer, error) { return customListScriptRunsEndpoint(ctx, nil, nil) },
+		"automation":  func() (fleet.Errorer, error) { return customGetAutomationEndpoint(ctx, nil, nil) },
+		"automation switch": func() (fleet.Errorer, error) {
+			return customSetAutomationEnabledEndpoint(ctx, &customSetAutomationEnabledRequest{}, nil)
+		},
+		"policy automation": func() (fleet.Errorer, error) {
+			return customSetPolicyAutomationEndpoint(ctx, &customSetPolicyAutomationRequest{ID: 1}, nil)
+		},
+	} {
+		resp, err := call()
+		require.NoError(t, err, name)
+		require.Error(t, resp.Error(), name)
+	}
+	// A script result that arrives while the features are not running is simply ignored.
+	customOnScriptResult(ctx, &fleet.HostScriptResult{HostID: 1, ExecutionID: "x", ExitCode: new(int64(0)), Output: customEscrowMarker})
+	customOnScriptResult(ctx, nil)
+	// A step of the background job that panics is an error, not the end of the server.
+	err := customCoreStep(ctx, func(context.Context) error { panic("boom") })
+	require.ErrorContains(t, err, "boom")
+	require.NoError(t, customCoreStep(ctx, func(context.Context) error { return nil }))
 }
 
-func TestCustomRecoveryKeyRoutesRegistered(t *testing.T) {
+func TestCustomCoreRoutesRegistered(t *testing.T) {
 	ds := new(mock.Store)
 	svc, _ := newTestService(t, ds, nil, nil)
 	limitStore, _ := memstore.New(0)
@@ -377,7 +330,7 @@ func TestCustomRecoveryKeyRoutesRegistered(t *testing.T) {
 	found := map[string]bool{}
 	err = router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
 		tpl, err := route.GetPathTemplate()
-		if err != nil || !strings.Contains(tpl, "/recovery_key") {
+		if err != nil || !strings.Contains(tpl, "/fleet/custom/") {
 			return nil //nolint:nilerr // routes without a template are irrelevant here
 		}
 		meths, _ := route.GetMethods()
@@ -387,14 +340,29 @@ func TestCustomRecoveryKeyRoutesRegistered(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	assert.True(t, found["GET /fleet/custom/hosts/{id:[0-9]+}/recovery_key"], "status route missing: %v", found)
-	assert.True(t, found["POST /fleet/custom/hosts/{id:[0-9]+}/recovery_key/reveal"], "reveal route missing: %v", found)
-	// The password is only ever returned by POST.
+	for _, route := range []string{
+		"GET /fleet/custom/hosts/{id:[0-9]+}/recovery_key",
+		"POST /fleet/custom/hosts/{id:[0-9]+}/recovery_key/reveal",
+		"POST /fleet/custom/hosts/{id:[0-9]+}/recovery_key/run",
+		"GET /fleet/custom/recovery_keys/archive",
+		"POST /fleet/custom/recovery_keys/archive/{id:[0-9]+}/reveal",
+		"GET /fleet/custom/notifications",
+		"GET /fleet/custom/notifications/count",
+		"POST /fleet/custom/notifications/{id:[0-9]+}/done",
+		"GET /fleet/custom/script_runs",
+		"GET /fleet/custom/automation",
+		"PUT /fleet/custom/automation",
+		"PUT /fleet/custom/automation/policies/{id:[0-9]+}",
+	} {
+		assert.True(t, found[route], "route missing: %s", route)
+	}
+	// A recovery password is only ever returned by POST.
 	assert.False(t, found["GET /fleet/custom/hosts/{id:[0-9]+}/recovery_key/reveal"])
+	assert.False(t, found["GET /fleet/custom/recovery_keys/archive/{id:[0-9]+}/reveal"])
 }
 
-// Catches hooks lost in a merge. The startup and route hooks are shared ("core") and are
-// checked in custom_host_names_test.go.
+// Catches hooks lost in a merge. The startup and route hooks are checked in
+// custom_host_names_test.go.
 func TestCustomRecoveryKeysHooksPresent(t *testing.T) {
 	file := "frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx"
 	b, err := os.ReadFile(filepath.Join("..", "..", file))
@@ -409,6 +377,26 @@ func TestCustomRecoveryKeysHooksPresent(t *testing.T) {
 
 	b, err = os.ReadFile("custom.go")
 	require.NoError(t, err)
-	assert.Contains(t, string(b), "InitCustomRecoveryKeys(ctx, ds, dbConns, logger)")
-	assert.Contains(t, string(b), "attachCustomRecoveryKeyRoutes(ue)")
+	for _, s := range []string{
+		"InitCustomRecoveryKeys(ctx, ds, dbConns, logger)", "attachCustomRecoveryKeyRoutes(ue)",
+		"InitCustomCore(ctx, ds, dbConns, logger)", "attachCustomNotificationRoutes(ue)",
+		"attachCustomScriptRunRoutes(ue)", "attachCustomAutomationRoutes(ue)",
+	} {
+		assert.Contains(t, string(b), s)
+	}
+
+	// Without this line no key is ever stored and no automatic run is ever followed up.
+	b, err = os.ReadFile("orbit.go")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "\tcustomOnScriptResult(ctx, hsr) // CUSTOM: core\n")
+	at := strings.Index(string(b), "customOnScriptResult(ctx, hsr)")
+	save := strings.Index(string(b), "svc.ds.SetHostScriptExecutionResult(ctx, result, attemptNumber)")
+	assert.Greater(t, at, save, "the hook must come after Fleet has saved the result")
+	assert.Less(t, at-save, 300, "and right after it, before anything else can return early")
+
+	// The scripts: the key is only sent together with the run's one-time value, and the
+	// recovery password is never handed to a PowerShell command (those can be logged).
+	assert.Contains(t, customBitLockerEscrowPS1, `'","nonce":"' + $Nonce + '"}'`)
+	assert.NotContains(t, customBitLockerEscrowPS1, "ConvertTo-Json")
+	assert.NotContains(t, customBitLockerEscrowPS1, "Protect-ForEscrow")
 }

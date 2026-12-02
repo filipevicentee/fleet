@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """CUSTOM: bitlocker. Show or back up Windows hosts' escrowed BitLocker recovery keys.
 
-Finds the newest run of bitlocker-escrow.ps1 on a host that escrowed a key, and decrypts
-it locally with the escrow private key. The private key and the plaintext recovery
+Finds the newest run of the BitLocker script on a host that sent a key, and decrypts
+it locally with the escrow private key. This is the way to a key that does not go through
+the Fleet server: for backups, and when the server or its escrow key is not available.
+Day to day, keys are shown on the host page and in the recovery key archive. The private key and the plaintext recovery
 password never go to Fleet.
 
 Usage:
@@ -36,7 +38,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# The script that sends the key: built into our Fleet server since 2026-12 (it shows under
+# this name in a host's activity), and before that a saved script uploaded by hand.
+BUILTIN_SCRIPT_NAME = "BitLocker: turn on and store the recovery key"
 SCRIPT_NAME = "bitlocker-escrow.ps1"
+SCRIPT_NAMES = (BUILTIN_SCRIPT_NAME, SCRIPT_NAME)
 MARKER = "FLEET-BITLOCKER-ESCROW v1"
 BLOCK_RE = re.compile(re.escape(MARKER) + r".*?-----END CMS-----", re.S)
 CMS_RE = re.compile(r"-----BEGIN CMS-----.*?-----END CMS-----", re.S)
@@ -107,7 +113,7 @@ class Fleet:
         # has deleted old activities.
         for script in self.paged(f"hosts/{host_id}/scripts", "scripts"):
             last = script.get("last_execution") or {}
-            if script.get("name") == SCRIPT_NAME and last.get("execution_id"):
+            if script.get("name") in SCRIPT_NAMES and last.get("execution_id"):
                 seen.add(last["execution_id"])
                 yield last["execution_id"]
         # Full history, so an older key is found when the newest run failed.
@@ -115,7 +121,7 @@ class Fleet:
                               order_key="created_at", order_direction="desc"):
             details = act.get("details") or {}
             exec_id = details.get("script_execution_id")
-            if act.get("type") == "ran_script" and details.get("script_name") == SCRIPT_NAME \
+            if act.get("type") == "ran_script" and details.get("script_name") in SCRIPT_NAMES \
                     and exec_id and exec_id not in seen:
                 seen.add(exec_id)
                 yield exec_id
@@ -208,7 +214,7 @@ def backup(fleet, outdir):
         new += 1
     print(f"Backup in {outdir}: {new} new, {unchanged} already saved.")
     if missing:
-        print(f"{len(missing)} Windows host(s) have NO escrowed key in Fleet (run {SCRIPT_NAME} on them):")
+        print(f"{len(missing)} Windows host(s) have NO escrowed key in Fleet (open each one's page and use the BitLocker recovery key card):")
         for host in missing:
             print(f"  - {host.get('display_name') or host.get('hostname')} (host ID {host['id']}, serial {host.get('hardware_serial')})")
         return 3
@@ -255,8 +261,8 @@ def main():
         if not escrow:
             raise SystemExit(
                 f"No escrowed key found for host {host['id']} ({host.get('hostname')}): "
-                + (f"none of the {skipped} run(s) of {SCRIPT_NAME} escrowed a key." if skipped
-                   else f"{SCRIPT_NAME} has never run on it."))
+                + (f"none of the {skipped} run(s) of the BitLocker script sent a key." if skipped
+                   else "the BitLocker script has never run on it."))
         source = f"script run {exec_id}"
         if skipped:
             print(f"Note: the {skipped} newest run(s) did not escrow a key (failed or still pending); using an older one.\n", file=sys.stderr)

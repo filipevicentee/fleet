@@ -1,0 +1,26 @@
+// CUSTOM: automation. The "When a device fails" dialog of a policy.
+.custom-automation {
+  &__form {
+    @include vertical-form-layout;
+  }
+
+  &__policy,
+  &__help {
+    margin: 0;
+  }
+
+  &__help {
+    color: $ui-fleet-black-75;
+    font-size: $x-small;
+  }
+
+  &__actions {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-medium;
+  }
+
+  &__cell {
+    white-space: nowrap;
+  }
+}

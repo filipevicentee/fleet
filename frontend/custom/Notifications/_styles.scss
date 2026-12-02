@@ -1,0 +1,97 @@
+// CUSTOM: notifications. Layout of the Notifications page and of the open count in the top menu.
+.custom-notifications {
+  @include vertical-page-layout;
+
+  &__header-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-large;
+  }
+
+  &__header {
+    @include normalize-team-header;
+
+    h1 {
+      margin: 0;
+    }
+  }
+
+  // The sentence, with its detail on a second line.
+  &__what {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-xsmall;
+    white-space: normal;
+    min-width: 280px;
+  }
+
+  &__detail,
+  &__closed {
+    color: $ui-fleet-black-75;
+    font-size: $xx-small;
+  }
+
+  // At most two lines; the whole text is in the tooltip.
+  &__detail {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  &__wrap {
+    display: inline-block;
+    min-width: 160px;
+    white-space: normal;
+  }
+
+  &__filter {
+    width: 195px;
+  }
+
+  // The first two columns (when, and the type or device) are short: keep each on one
+  // line, and let the sentence take what is left.
+  &__table .data-table-block .data-table td:nth-child(-n + 2) {
+    white-space: nowrap;
+  }
+
+  // In the top menu: the name, then the count, side by side (Fleet stacks an entry's
+  // children, for the hidden bold copy that keeps the entry from changing width).
+  &__nav-name {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: $pad-xsmall;
+  }
+
+  &__nav-text {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+
+    &::before {
+      content: attr(data-text);
+      height: 0;
+      visibility: hidden;
+      overflow: hidden;
+      user-select: none;
+      pointer-events: none;
+      font-weight: $bold;
+    }
+  }
+
+  &__nav-count {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    min-width: 18px;
+    padding: 0 6px;
+    border-radius: 29px;
+    background-color: $core-vibrant-red;
+    color: $core-fleet-white;
+    font-size: $xx-small;
+    font-weight: $bold;
+    line-height: 18px;
+  }
+}

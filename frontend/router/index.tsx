@@ -322,6 +322,20 @@ const LazyManagePoliciesPage = lazyPage(
 const LazyCustomGroupsPage = lazyPage(
   () => import(/* webpackChunkName: "custom-groups" */ "custom/Groups")
 );
+// CUSTOM: notifications
+const LazyCustomNotificationsPage = lazyPage(
+  () =>
+    import(
+      /* webpackChunkName: "custom-notifications" */ "custom/Notifications"
+    )
+);
+// CUSTOM: recoverykeys
+const LazyCustomRecoveryKeyArchivePage = lazyPage(
+  () =>
+    import(
+      /* webpackChunkName: "custom-recovery-key-archive" */ "custom/RecoveryKeyCard/RecoveryKeyArchivePage"
+    )
+);
 const LazyManageLabelsPage = lazyPage(
   () => import(/* webpackChunkName: "labels" */ "pages/labels/ManageLabelsPage")
 );
@@ -637,6 +651,17 @@ const routes = (
           {/* CUSTOM: groups */}
           <Route path="groups" component={LazyCustomGroupsPage} />
           <Route path="groups/:group_id" component={LazyCustomGroupsPage} />
+          {/* CUSTOM: notifications */}
+          <Route path="notifications" component={LazyCustomNotificationsPage} />
+          <Route
+            path="notifications/runs"
+            component={LazyCustomNotificationsPage}
+          />
+          {/* CUSTOM: recoverykeys */}
+          <Route
+            path="recovery-keys/archive"
+            component={LazyCustomRecoveryKeyArchivePage}
+          />
           <Route path="labels">
             <IndexRedirect to="manage" />
             <Route path="manage" component={LazyManageLabelsPage} />

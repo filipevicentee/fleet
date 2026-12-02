@@ -1,5 +1,12 @@
 # CUSTOM: bitlocker. Apply with: fleetctl apply -f custom/bitlocker/bitlocker-policies.yml
 # (or paste each query in Policies → Add policy).
+#
+# Then set both to run the built-in BitLocker script when a device fails them:
+# Policies → "On failure" column → Run a script → "BitLocker: turn on and store the recovery key".
+# Suggested waiting time: 1 day for "BitLocker is on" (a first encryption takes hours),
+# 1 hour for "Recovery key is stored in Fleet".
+#
+# These replace the earlier "BitLocker key protectors are ours (C:)" policy: delete it.
 apiVersion: v1
 kind: policy
 spec:
@@ -11,22 +18,36 @@ spec:
     Fails while the first encryption is still running (can take a few hours) and
     while BitLocker is suspended.
   resolution: >-
-    IT: run the bitlocker-escrow.ps1 script on this host (host page → Actions → Run script).
+    IT: on the device's page, the BitLocker recovery key card shows whether Fleet holds
+    its key. The built-in BitLocker script turns BitLocker on; it runs by itself when this
+    policy is set to run it on failure.
 ---
 apiVersion: v1
 kind: policy
 spec:
-  name: BitLocker key protectors are ours (C:)
+  name: Recovery key is stored in Fleet (C:)
   platform: windows
-  # Exactly one recovery password (type 3, the escrowed one) and a TPM-based protector (1, 4, 5, 6).
+  # Passes when (1) Fleet confirmed that it holds the device's recovery key for the record
+  # the device is enrolled as now, and (2) that key is the only recovery password on C:,
+  # next to a TPM-based protector.
+  # (1): the confirm script leaves a note in the registry: the fingerprint (SHA-256) of the
+  # agent's enrolment key at the time. The agent gets a new enrolment key whenever the device
+  # is enrolled afresh, for example after it was deleted from Fleet, so an old note stops
+  # matching and the key is sent to the new record.
+  # (2): exactly one recovery password (type 3) and a TPM-based protector (1, 4, 5, 6).
   query: >-
     SELECT 1 WHERE
-      (SELECT COUNT(*) FROM bitlocker_key_protectors WHERE drive_letter = 'C:' AND key_protector_type = 3) = 1
+      EXISTS (SELECT 1 FROM registry
+              WHERE path = 'HKEY_LOCAL_MACHINE\SOFTWARE\FleetCustom\RecoveryKey\Enrollment'
+                AND data = (SELECT sha256 FROM hash WHERE path = 'C:\Program Files\Orbit\secret-orbit-node-key.txt'))
+      AND (SELECT COUNT(*) FROM bitlocker_key_protectors WHERE drive_letter = 'C:' AND key_protector_type = 3) = 1
       AND EXISTS (SELECT 1 FROM bitlocker_key_protectors WHERE drive_letter = 'C:' AND key_protector_type IN (1, 4, 5, 6));
   description: >-
-    C: has a TPM protector and exactly one recovery password, the one escrowed by
-    bitlocker-escrow.ps1. Fails if the script never ran, or if another recovery
-    password was added outside Fleet.
+    Fleet holds the recovery key of C: for this device, the device knows it, and no other
+    recovery password exists. Fails on a device whose key was never stored, on a device
+    that was deleted from Fleet and added again, while a key is being replaced, and if a
+    recovery password was added outside Fleet.
   resolution: >-
-    IT: run the bitlocker-escrow.ps1 script on this host. It adds the TPM protector if
-    missing, escrows a new recovery password and removes the others.
+    IT: the built-in BitLocker script sends the key to Fleet; it runs by itself when this
+    policy is set to run it on failure, or from the BitLocker recovery key card on the
+    device's page.

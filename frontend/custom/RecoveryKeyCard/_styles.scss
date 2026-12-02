@@ -1,0 +1,50 @@
+// CUSTOM: recoverykeys. The recovery key card's own bits (its layout is Fleet's user card)
+// and the recovery key archive page.
+.custom-recovery-key {
+  @include vertical-page-layout;
+
+  &__header-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-large;
+  }
+
+  &__header {
+    @include normalize-team-header;
+
+    h1 {
+      margin: 0;
+    }
+  }
+
+  &__value {
+    font-family: "SourceCodePro", $monospace;
+  }
+
+  &__note {
+    color: $ui-fleet-black-75;
+    font-size: $x-small;
+    margin: 0;
+  }
+
+  &__replace {
+    display: flex;
+    align-items: center;
+    gap: $pad-medium;
+  }
+
+  &__open {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-medium;
+
+    p {
+      margin: 0;
+    }
+  }
+
+  &__row-action {
+    display: flex;
+    justify-content: flex-end;
+  }
+}

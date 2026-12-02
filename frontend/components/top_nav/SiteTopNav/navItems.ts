@@ -107,6 +107,14 @@ export default (
         pathname: `${URL_PREFIX}/groups`,
       },
     },
+    // CUSTOM: notifications
+    {
+      name: "Notifications",
+      location: {
+        regex: new RegExp(`^${URL_PREFIX}/notifications`),
+        pathname: `${URL_PREFIX}/notifications`,
+      },
+    },
   ];
 
   if (isNoAccess) {

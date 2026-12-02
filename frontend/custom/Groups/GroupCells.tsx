@@ -1,6 +1,8 @@
 // CUSTOM: groups. The small pieces that show a group next to a host or a policy: the
 // "Group" column of the hosts list, the group next to a host's name, and the groups of a
 // policy. They all read one shared, cached list of assignments.
+
+import Quiet from "custom/Quiet";
 import React, { useContext, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 import { Link } from "react-router";
@@ -20,6 +22,9 @@ import customGroupsAPI, {
   ICustomGroup,
   ICustomGroupAssignments,
 } from "./customGroupsAPI";
+
+// Kept here for the files that have always imported it from this one.
+export { Quiet };
 
 const baseClass = "custom-groups";
 const STALE_MS = 30 * 1000;
@@ -48,27 +53,6 @@ export const useGroupAssignments = (enabled = true) =>
     () => customGroupsAPI.assignments(),
     { staleTime: STALE_MS, retry: false, refetchOnWindowFocus: false, enabled }
   );
-
-/** Keeps a problem in one of our small pieces from breaking the Fleet screen around it. */
-export class Quiet extends React.Component<
-  { children: React.ReactNode },
-  { failed: boolean }
-> {
-  constructor(props: { children: React.ReactNode }) {
-    super(props);
-    this.state = { failed: false };
-  }
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    const { failed } = this.state;
-    const { children } = this.props;
-    return failed ? null : children;
-  }
-}
 
 const HostGroupCellInner = ({ hostId }: { hostId: number }) => {
   const { data: groups } = useGroups();

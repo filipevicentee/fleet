@@ -1,5 +1,7 @@
 // CUSTOM: groups
 import customGroupHandlers from "custom/Groups/testHandlers";
+// CUSTOM: notifications
+import customNotificationHandlers from "custom/Notifications/testHandlers";
 
 import { defaultActivityHandler } from "./handlers/activity-handlers";
 import {
@@ -32,6 +34,7 @@ const handlers = [
   emptySelfServiceCategoriesHandler,
   emptyDeviceSelfServiceCategoriesHandler,
   ...customGroupHandlers, // CUSTOM: groups
+  ...customNotificationHandlers, // CUSTOM: notifications
 ];
 
 export default handlers;
