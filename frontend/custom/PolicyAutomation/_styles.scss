@@ -23,4 +23,26 @@
   &__cell {
     white-space: nowrap;
   }
+
+  // A policy's own page: "On failure" among the policy's properties.
+  &__on-failure-value {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: $pad-xxsmall;
+  }
+
+  &__on-failure-detail {
+    color: $ui-fleet-black-75;
+    font-size: $x-small;
+  }
+
+  // The same page's "Automation runs": when, device and script are short and stay on one
+  // line each; the result takes what is left.
+  &__runs {
+    td:nth-child(-n + 3),
+    td:nth-child(-n + 3) span {
+      white-space: nowrap;
+    }
+  }
 }

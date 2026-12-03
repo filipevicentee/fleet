@@ -78,6 +78,48 @@ const info: ICustomNotification[] = [
     needs_attention: false,
     open: false,
   }),
+  entry(7, {
+    type: "password_changed",
+    host_id: 7,
+    host_name: "PC-7",
+    actor: "it@example.com",
+    detail: "Account maria · a new password must be chosen at the next sign-in",
+    needs_attention: false,
+    open: false,
+  }),
+  entry(9, {
+    type: "erase_requested",
+    host_id: 7,
+    host_name: "PC-7",
+    actor: "it@example.com",
+    needs_attention: false,
+    open: false,
+  }),
+  entry(10, {
+    type: "erase_started",
+    host_id: 7,
+    host_name: "PC-7",
+    needs_attention: false,
+    open: false,
+  }),
+  entry(11, {
+    type: "erase_unconfirmed",
+    host_id: 9,
+    host_name: "PC-9",
+    detail:
+      "This device had picked an erase up and never answered. It has now enrolled afresh.",
+    needs_attention: false,
+    open: false,
+  }),
+  entry(8, {
+    type: "password_shown",
+    host_id: 7,
+    host_name: "PC-7",
+    actor: "it@example.com",
+    detail: "Account maria",
+    needs_attention: false,
+    open: false,
+  }),
 ];
 
 const run = (
@@ -195,6 +237,22 @@ describe("NotificationsPage", () => {
     );
     expect(row("New device added")).toHaveTextContent("PC-12 was added");
     expect(row("New device added")).toHaveTextContent("Group: Office devices");
+    expect(row("Password changed")).toHaveTextContent(
+      "it@example.com changed the password of an account on PC-7"
+    );
+    expect(row("Password changed")).toHaveTextContent("Account maria");
+    expect(row("Erase requested")).toHaveTextContent(
+      "it@example.com asked for PC-7 to be erased"
+    );
+    expect(row("Erase started")).toHaveTextContent(
+      "PC-7 accepted the erase and is erasing itself"
+    );
+    expect(row("Erase not confirmed")).toHaveTextContent(
+      "PC-9 picked up an erase and was set up again"
+    );
+    expect(row("Password shown")).toHaveTextContent(
+      "it@example.com showed the new password of an account on PC-7"
+    );
     expect(
       screen.queryByRole("button", { name: /Mark as done/ })
     ).not.toBeInTheDocument();
@@ -230,6 +288,48 @@ describe("NotificationsPage", () => {
       await screen.findByText(/The notifications could not be loaded/)
     ).toBeVisible();
     expect(screen.getByRole("combobox", { name: "Show" })).toBeInTheDocument();
+  });
+
+  it("shows the newest entry first", async () => {
+    mockedAPI.list.mockResolvedValue({
+      notifications: [
+        entry(11, { host_name: "PC-NEW", created_at: "2026-12-02T12:00:00Z" }),
+        entry(10, { host_name: "PC-OLD", created_at: "2026-12-01T12:00:00Z" }),
+      ],
+      open_count: 2,
+    });
+    renderAs("admin")(page());
+    await screen.findByText("PC-NEW");
+    const rows = screen.getAllByRole("row").map((r) => r.textContent ?? "");
+    expect(rows.findIndex((t) => t.includes("PC-NEW"))).toBeLessThan(
+      rows.findIndex((t) => t.includes("PC-OLD"))
+    );
+  });
+
+  it("keeps an erase whose answer was unclear in front of IT until someone has looked", async () => {
+    mockedAPI.list.mockResolvedValue({
+      notifications: [
+        entry(12, {
+          type: "erase_unclear",
+          host_id: 10,
+          host_name: "PC-10",
+          detail:
+            "The device ran the erase script and did not say whether the erase was started. It may be erasing itself.",
+        }),
+      ],
+      open_count: 1,
+    });
+    renderAs("admin")(page());
+    const row = (await screen.findByText("Erase answer unclear")).closest("tr");
+    expect(row).toHaveTextContent(
+      "PC-10 did not say whether it started erasing itself"
+    );
+    expect(row).toHaveTextContent("It may be erasing itself.");
+    expect(
+      screen.getByRole("button", {
+        name: "Mark as done: Erase answer unclear, PC-10",
+      })
+    ).toBeVisible();
   });
 
   it("says so when nothing needs attention", async () => {

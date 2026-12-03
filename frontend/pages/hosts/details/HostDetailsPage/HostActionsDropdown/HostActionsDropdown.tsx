@@ -141,7 +141,7 @@ const HostActionsDropdown = ({
     lockAllowed,
     clearPasscodeAllowed,
   });
-  addHostQuickActions(options, hostPlatform); // CUSTOM: hostactions
+  addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions
   addHostGroupAction(options, isGlobalAdmin || isGlobalMaintainer); // CUSTOM: groups
 
   // No options to render. Exit early

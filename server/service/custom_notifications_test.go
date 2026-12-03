@@ -33,6 +33,13 @@ func TestCustomNotificationsHooksPresent(t *testing.T) {
 			"// CUSTOM: automation\nimport { policyAutomationColumn } from \"custom/PolicyAutomation\";",
 			"    policyAutomationColumn as IDataColumn, // CUSTOM: automation\n",
 		},
+		// A policy's own page: our runs stand in for Fleet's list (the page's JSX is untouched,
+		// the name it uses is ours), and "On failure" sits among the policy's properties.
+		"frontend/pages/policies/details/PolicyDetailsPage/PolicyDetailsPage.tsx": {
+			"// CUSTOM: automation (our runs stand in for \"../components/PolicyAutomationsActivitiesTable\")\nimport PolicyAutomationsActivitiesTable, {\n  PolicyOnFailure,\n} from \"custom/PolicyAutomation/PolicyPage\";",
+			"                {/* CUSTOM: automation */}\n                <PolicyOnFailure policy={storedPolicy} />\n",
+			"        <PolicyAutomationsActivitiesTable\n          policy={storedPolicy}",
+		},
 		"frontend/test/default-handlers.ts": {
 			"// CUSTOM: notifications\nimport customNotificationHandlers from \"custom/Notifications/testHandlers\";",
 			"  ...customNotificationHandlers, // CUSTOM: notifications\n",

@@ -72,6 +72,8 @@ type customBuiltinScript struct {
 var customBuiltinScripts = map[string]customBuiltinScript{
 	customScriptBitLocker:        {Name: "BitLocker: turn on and store the recovery key", Platform: "windows", Offered: true},
 	customScriptBitLockerConfirm: {Name: "BitLocker: confirm the stored recovery key", Platform: "windows"},
+	customScriptChangePassword:   {Name: "Change password", Platform: "windows"},
+	customScriptEraseDevice:      {Name: "Erase device", Platform: "windows"},
 }
 
 var customScriptRunTables = []string{`
@@ -118,6 +120,9 @@ type customScriptRun struct {
 	// Nonce is a one-time value the script must send back inside what it encrypts (see
 	// customRecoveryKeyStore). Never shown.
 	Nonce string `json:"-" db:"nonce"`
+	// Canceled: the run had been canceled in Fleet before this answer came (only ever set
+	// for an erase; answers to other canceled runs are not looked at).
+	Canceled bool `json:"-" db:"-"`
 
 	HostExists bool `json:"host_exists" db:"-"`
 }
@@ -322,7 +327,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.Host.ID, customCleanText(hostName, 255), job.Script, customCleanText(name, 255), job.Source,
 		job.PolicyID, customCleanText(job.PolicyName, 255), email, queued.ExecutionID, job.Nonce)
 	if err != nil {
-		// The script is queued and will run; only our record of it is missing.
+		// Without our record the result would be nobody's: the automation would start the
+		// script again, a new password would never be read. So the script is taken back
+		// out of the device's queue.
+		if _, cancelErr := ds.CancelHostUpcomingActivity(context.WithoutCancel(ctx), job.Host.ID, queued.ExecutionID); cancelErr != nil {
+			customCoreLogError(ctx, "cancel a script whose run could not be recorded", cancelErr,
+				"host_id", job.Host.ID, "execution_id", queued.ExecutionID)
+		}
 		return nil, ctxerr.Wrap(ctx, err, "record script run")
 	}
 	id, _ := res.LastInsertId()
@@ -394,8 +405,10 @@ func customScriptSummary(output string, exitCode int64) string {
 // customScriptRunFinished is called for every script result a device reports (through
 // customOnScriptResult), and by the catch-up below for results we were not told about.
 // Only runs our server queued itself matter here; any other script run in Fleet is none
-// of our business, whatever its output says.
-func customScriptRunFinished(ctx context.Context, hostID uint, executionID string, exitCode int64, output string) {
+// of our business, whatever its output says. canceled: the run had been canceled in Fleet
+// before the device answered. Such an answer is only looked at for an erase, where "the
+// device ran it after all" must not go unnoticed; that run may already be closed.
+func customScriptRunFinished(ctx context.Context, hostID uint, executionID string, exitCode int64, output string, canceled bool) {
 	var run customScriptRun
 	err := sqlx.GetContext(ctx, customCore.db, &run,
 		`SELECT `+customScriptRunColumns+` FROM custom_script_runs WHERE execution_id = ?`, executionID)
@@ -409,10 +422,14 @@ func customScriptRunFinished(ctx context.Context, hostID uint, executionID strin
 	if run.HostID != hostID {
 		return // not the device this run was queued for
 	}
+	if canceled && run.Script != customScriptEraseDevice {
+		return
+	}
 	// Claim the run, so that the hook and the catch-up never both handle it.
 	res, err := customCore.db.ExecContext(ctx, `
-UPDATE custom_script_runs SET finished_at = NOW(6), exit_code = ?, summary = ? WHERE id = ? AND finished_at IS NULL`,
-		exitCode, customScriptSummary(output, exitCode), run.ID)
+UPDATE custom_script_runs SET finished_at = NOW(6), exit_code = ?, summary = ?, handled_at = NULL
+WHERE id = ? AND (finished_at IS NULL OR (? AND exit_code IS NULL))`,
+		exitCode, customScriptSummary(output, exitCode), run.ID, canceled)
 	if err != nil {
 		customCoreLogError(ctx, "record script result", err, "execution_id", executionID)
 		return
@@ -420,7 +437,7 @@ UPDATE custom_script_runs SET finished_at = NOW(6), exit_code = ?, summary = ? W
 	if claimed, _ := res.RowsAffected(); claimed == 0 {
 		return
 	}
-	run.ExitCode = &exitCode
+	run.ExitCode, run.Canceled = &exitCode, canceled
 	if err := customScriptRunHandle(ctx, &run, output); err != nil {
 		// Left unhandled: the catch-up tries again.
 		customCoreLogError(ctx, "follow up on script result", err, "execution_id", executionID)
@@ -444,6 +461,12 @@ func customScriptRunHandle(ctx context.Context, run *customScriptRun, output str
 	}
 	exitCode := *run.ExitCode
 	if err := customRecoveryKeysOnScriptResult(ctx, run, output); err != nil {
+		return err
+	}
+	if err := customPasswordsOnScriptResult(ctx, run, output); err != nil {
+		return err
+	}
+	if err := customEraseOnScriptResult(ctx, run, output); err != nil {
 		return err
 	}
 	key := customScriptOpenKey(run.HostID, run.Script)
@@ -512,8 +535,8 @@ ORDER BY r.id LIMIT 500`,
 			output = *r.Output
 		}
 		switch {
-		case !r.Claimed && r.ExitCode != nil && !canceled:
-			customScriptRunFinished(ctx, run.HostID, run.ExecutionID, *r.ExitCode, output)
+		case !r.Claimed && r.ExitCode != nil && (!canceled || run.Script == customScriptEraseDevice):
+			customScriptRunFinished(ctx, run.HostID, run.ExecutionID, *r.ExitCode, output, canceled)
 		case !r.Claimed:
 			// Canceled, or gone from Fleet's queue without a result (the device was deleted).
 			if _, err := customCore.db.ExecContext(ctx, `
@@ -521,10 +544,13 @@ UPDATE custom_script_runs SET finished_at = NOW(6), handled_at = NOW(6), summary
 WHERE id = ? AND finished_at IS NULL`, r.ID); err != nil {
 				return ctxerr.Wrap(ctx, err, "close canceled script run")
 			}
-		case r.GiveUp || r.ExitCode == nil:
+		case r.ExitCode == nil || (r.GiveUp && run.Script != customScriptEraseDevice):
+			// (Never given up on for an erase: what its answer means must reach IT, however
+			// long that takes.)
 			customCoreLogError(ctx, "give up on script result", errors.New("could not be followed up"), "execution_id", run.ExecutionID)
 			customScriptRunMarkHandled(ctx, r.ID)
 		default:
+			run.Canceled = canceled
 			if err := customScriptRunHandle(ctx, run, output); err != nil {
 				customCoreLogError(ctx, "follow up on script result", err, "execution_id", run.ExecutionID)
 				continue
@@ -613,7 +639,12 @@ func customOverlayScriptRuns(ctx context.Context, activities []*activity_api.Act
 ////////////////////////////////////////////////////////////////////////////////
 
 func attachCustomScriptRunRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
-	ue.GET("/api/_version_/fleet/custom/script_runs", customListScriptRunsEndpoint, nil)
+	ue.GET("/api/_version_/fleet/custom/script_runs", customListScriptRunsEndpoint, customListScriptRunsRequest{})
+}
+
+type customListScriptRunsRequest struct {
+	// PolicyID narrows the list to the runs a failing policy started (the policy's page).
+	PolicyID uint `query:"policy_id,optional"`
 }
 
 type customListScriptRunsResponse struct {
@@ -623,13 +654,19 @@ type customListScriptRunsResponse struct {
 
 func (r customListScriptRunsResponse) Error() error { return r.Err }
 
-func customListScriptRunsEndpoint(ctx context.Context, _ interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customListScriptRunsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+	req := request.(*customListScriptRunsRequest)
 	if err := customCoreAuthorize(ctx, &fleet.Host{}, fleet.ActionList); err != nil {
 		return customListScriptRunsResponse{Err: err}, nil
 	}
+	where, args := "", []any{}
+	if req.PolicyID != 0 {
+		where, args = ` WHERE policy_id = ?`, append(args, req.PolicyID)
+	}
 	runs := []customScriptRun{}
 	err := sqlx.SelectContext(ctx, customCore.db, &runs,
-		`SELECT `+customScriptRunColumns+` FROM custom_script_runs ORDER BY id DESC LIMIT ?`, customScriptRunsListMax)
+		`SELECT `+customScriptRunColumns+` FROM custom_script_runs`+where+` ORDER BY id DESC LIMIT ?`,
+		append(args, customScriptRunsListMax)...)
 	if err != nil {
 		return customListScriptRunsResponse{Err: ctxerr.Wrap(ctx, err, "select script runs")}, nil
 	}

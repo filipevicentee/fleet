@@ -117,7 +117,8 @@ func TestCustomHostActionsHooksPresent(t *testing.T) {
 		"server/service/custom.go": {"InitCustomHostActions(ctx, ds, logger)", "attachCustomHostActionRoutes(ue)"},
 		"frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx": {
 			"// CUSTOM: hostactions\nimport { addHostQuickActions, withHostQuickActions } from \"custom/HostActions\";",
-			"addHostQuickActions(options, hostPlatform); // CUSTOM: hostactions",
+			// isGlobalAdmin: "Erase device" is offered to admins only (CUSTOM: erase).
+			"addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions",
 			"onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions",
 		},
 		"frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx": {

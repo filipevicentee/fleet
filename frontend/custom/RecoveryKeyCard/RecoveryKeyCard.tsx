@@ -5,6 +5,7 @@
 // holds none, and to replace the key after it was used.
 // Reuses the upstream `user-card` classes for layout.
 import classnames from "classnames";
+import { EraseKeyNote } from "custom/EraseDevice";
 import { RECOVERY_KEY_ARCHIVE_PATH } from "custom/Notifications/paths";
 import Quiet from "custom/Quiet";
 import React, { useContext, useEffect, useRef, useState } from "react";
@@ -254,6 +255,15 @@ const RecoveryKeyCardInner = ({ host, className }: IRecoveryKeyCardProps) => {
             password={passwordOf(k.recovery_key_id)}
           />
         ))}
+        {/* CUSTOM: erase. An erase after this key was stored may have made it useless. */}
+        <EraseKeyNote
+          hostId={hostId}
+          newestKeyStoredAt={keys
+            .map((k) => k.stored_at)
+            .sort()
+            .pop()}
+          className={`${ownClass}__note`}
+        />
         {keys.length > 1 && (
           <p className={`${ownClass}__note`}>
             The key is being replaced. Until the device confirms the new key,

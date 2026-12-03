@@ -11,6 +11,33 @@ import { addHostQuickActions, HostQuickActions, withHostQuickActions } from ".";
 
 jest.mock("./hostActionsAPI");
 const api = hostActionsAPI as jest.Mocked<typeof hostActionsAPI>;
+// The dialog has its own tests (custom/ChangePassword); here only that it opens.
+jest.mock("custom/ChangePassword", () => ({
+  __esModule: true,
+  default: ({ host, onExit }: { host: { id: number }; onExit: () => void }) => (
+    <div data-testid="change-password-dialog">
+      Change password of host {host.id}
+      <button onClick={onExit}>Close it</button>
+    </div>
+  ),
+}));
+
+jest.mock("custom/EraseDevice", () => ({
+  __esModule: true,
+  default: ({ host, onExit }: { host: { id: number }; onExit: () => void }) => (
+    <div data-testid="erase-dialog">
+      Erase host {host.id}
+      <button onClick={onExit}>Close erase</button>
+    </div>
+  ),
+  EraseStatusTag: ({
+    hostId,
+    onClick,
+  }: {
+    hostId: number;
+    onClick: () => void;
+  }) => <button onClick={onClick}>erase marker of host {hostId}</button>,
+}));
 
 const fleetOptions = (...values: string[]): IDropdownOption[] =>
   values.map((value) => ({ label: value, value, disabled: false }));
@@ -26,19 +53,123 @@ describe("host quick actions", () => {
     ["darwin", "windows"].forEach((platform) => {
       const options = fleetOptions("query", "runScript", "delete");
       addHostQuickActions(options, platform);
-      expect(values(options)).toEqual([
+      expect(values(options).slice(0, 4)).toEqual([
         "query",
         "runScript",
         "customRestart",
         "customShutdown",
-        "delete",
       ]);
+      expect(values(options).slice(-1)).toEqual(["delete"]);
       expect(options[2].label).toBe("Restart");
       expect(options[3].label).toBe("Shut down");
       // Fleet builds the list anew on every render; a second call must not double them.
+      const before = options.length;
       addHostQuickActions(options, platform);
-      expect(options).toHaveLength(5);
+      expect(options).toHaveLength(before);
     });
+  });
+
+  it("adds Change password after them, on Windows PCs only", () => {
+    const windows = fleetOptions("query", "runScript", "delete");
+    addHostQuickActions(windows, "windows");
+    expect(values(windows)).toEqual([
+      "query",
+      "runScript",
+      "customRestart",
+      "customShutdown",
+      "customChangePassword",
+      "delete",
+    ]);
+    expect(windows[4].label).toBe("Change password");
+
+    const mac = fleetOptions("query", "runScript", "delete");
+    addHostQuickActions(mac, "darwin");
+    expect(values(mac)).not.toContain("customChangePassword");
+
+    // Greyed out where Fleet greys out Run script (say, scripts switched off).
+    const off = fleetOptions("runScript");
+    off[0].disabled = true;
+    addHostQuickActions(off, "windows");
+    expect(off.every((o) => o.disabled)).toBe(true);
+  });
+
+  it("adds Erase device last, for admins on Windows PCs only", () => {
+    const admin = fleetOptions("query", "runScript", "delete");
+    addHostQuickActions(admin, "windows", true);
+    expect(values(admin)).toEqual([
+      "query",
+      "runScript",
+      "customRestart",
+      "customShutdown",
+      "customChangePassword",
+      "customEraseDevice",
+      "delete",
+    ]);
+    expect(admin[5].label).toBe("Erase device");
+
+    const maintainer = fleetOptions("query", "runScript", "delete");
+    addHostQuickActions(maintainer, "windows", false);
+    expect(values(maintainer)).not.toContain("customEraseDevice");
+    const mac = fleetOptions("query", "runScript", "delete");
+    addHostQuickActions(mac, "darwin", true);
+    expect(values(mac)).not.toContain("customEraseDevice");
+  });
+
+  it("opens the Erase dialog from the dropdown and from the marker next to the name", async () => {
+    const fleetHandler = jest.fn();
+    const onChange = withHostQuickActions(fleetHandler);
+    const { user } = render(
+      <HostQuickActions host={{ ...host, platform: "windows" }} />
+    );
+    // The marker is there for Windows hosts (it shows itself only when there is an erase).
+    expect(
+      screen.getByRole("button", { name: "erase marker of host 7" })
+    ).toBeVisible();
+    act(() => onChange("customEraseDevice"));
+    expect(fleetHandler).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("erase-dialog")).toHaveTextContent(
+      "Erase host 7"
+    );
+    await user.click(screen.getByRole("button", { name: "Close erase" }));
+    expect(screen.queryByTestId("erase-dialog")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "erase marker of host 7" })
+    );
+    expect(await screen.findByTestId("erase-dialog")).toBeVisible();
+  });
+
+  it("has no erase marker on Macs, or on the end user's own page", () => {
+    const first = render(
+      <HostQuickActions host={{ ...host, platform: "darwin" }} />
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    first.unmount();
+    render(
+      <HostQuickActions host={{ ...host, platform: "windows" }} deviceUser />
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("opens the Change password dialog, and not on the end user's own page", async () => {
+    const fleetHandler = jest.fn();
+    const onChange = withHostQuickActions(fleetHandler);
+    const { user, unmount } = render(<HostQuickActions host={host} />);
+    act(() => onChange("customChangePassword"));
+    expect(fleetHandler).not.toHaveBeenCalled();
+    expect(
+      await screen.findByTestId("change-password-dialog")
+    ).toHaveTextContent("Change password of host 7");
+    await user.click(screen.getByRole("button", { name: "Close it" }));
+    expect(
+      screen.queryByTestId("change-password-dialog")
+    ).not.toBeInTheDocument();
+    unmount();
+
+    render(<HostQuickActions host={host} deviceUser />);
+    act(() => onChange("customChangePassword"));
+    expect(
+      screen.queryByTestId("change-password-dialog")
+    ).not.toBeInTheDocument();
   });
 
   it("adds nothing where Fleet does not offer Run script, or on other platforms", () => {

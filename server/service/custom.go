@@ -20,6 +20,7 @@ import (
 	"github.com/fleetdm/fleet/v4/server/fleet"
 	eu "github.com/fleetdm/fleet/v4/server/platform/endpointer"
 	common_mysql "github.com/fleetdm/fleet/v4/server/platform/mysql"
+	mysql_driver "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -43,6 +44,8 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomNotificationRoutes(ue)
 	attachCustomScriptRunRoutes(ue)
 	attachCustomAutomationRoutes(ue)
+	attachCustomPasswordRoutes(ue)
+	attachCustomEraseRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -98,9 +101,43 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customScriptRunTables...)
 	stmts = append(stmts, customRecoveryKeyStoreTables...)
 	stmts = append(stmts, customAutomationTables...)
+	stmts = append(stmts, customPasswordTables...)
+	stmts = append(stmts, customEraseTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
+		}
+	}
+	return customCoreEnsureColumns(ctx, customPasswordColumns)
+}
+
+// customColumn is a column that was added to one of our tables after the table first
+// went out to a server.
+type customColumn struct {
+	Table, Name, Definition string
+}
+
+// customCoreEnsureColumns adds the columns an existing table does not have yet. Our tables
+// are not in Fleet's migrations, and CREATE TABLE IF NOT EXISTS leaves an existing table
+// alone. Table, name and definition are constants of ours, never input.
+func customCoreEnsureColumns(ctx context.Context, columns []customColumn) error {
+	for _, c := range columns {
+		var exists bool
+		if err := sqlx.GetContext(ctx, customCore.db, &exists, `
+SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?)`,
+			c.Table, c.Name); err != nil {
+			return ctxerr.Wrap(ctx, err, "look for column "+c.Table+"."+c.Name)
+		}
+		if exists {
+			continue
+		}
+		_, err := customCore.db.ExecContext(ctx, "ALTER TABLE `"+c.Table+"` ADD COLUMN `"+c.Name+"` "+c.Definition)
+		var mysqlErr *mysql_driver.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1060 {
+			continue // "duplicate column": another server added it at the same moment
+		}
+		if err != nil {
+			return ctxerr.Wrap(ctx, err, "add column "+c.Table+"."+c.Name)
 		}
 	}
 	return nil
@@ -176,6 +213,8 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("refresh recovery key owners", customRecoveryKeysRefreshOwners)
 	step("notify about new devices", customNotifyNewDevices)
 	step("policy automation", customAutomationRun)
+	step("tidy up after password changes", customPasswordsSweep)
+	step("what became of erased devices", customErasesSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}
@@ -297,17 +336,19 @@ func customHostLabelOf(ctx context.Context, id uint) (customHostLabel, bool) {
 // held up by ours, and can never fail because of ours. If the server stops before the
 // work is done, the next pass of the loop picks the run up (customScriptRunsCatchUp).
 func customOnScriptResult(ctx context.Context, result *fleet.HostScriptResult) {
-	if result == nil || result.ExitCode == nil || result.Canceled || !customCoreReady.Load() {
+	if result == nil || result.ExitCode == nil || !customCoreReady.Load() {
 		return
 	}
 	hostID, executionID, exitCode, output := result.HostID, result.ExecutionID, *result.ExitCode, result.Output
+	// An answer to a run that was canceled in Fleet: the device ran it all the same.
+	canceled := result.Canceled
 	// The device may hang up as soon as it has its answer; what follows must still finish.
 	ctx = context.WithoutCancel(ctx)
 	run := func() {
 		ctx, cancel := context.WithTimeout(ctx, customScriptResultTimeout)
 		defer cancel()
 		err := customCoreStep(ctx, func(ctx context.Context) error {
-			customScriptRunFinished(ctx, hostID, executionID, exitCode, output)
+			customScriptRunFinished(ctx, hostID, executionID, exitCode, output, canceled)
 			return nil
 		})
 		if err != nil {
@@ -322,6 +363,35 @@ func customOnScriptResult(ctx context.Context, result *fleet.HostScriptResult) {
 }
 
 const customScriptResultTimeout = 30 * time.Second
+
+// customOnScriptFetch is hooked into Fleet's hand-over of a script to a device
+// (GetHostScript in orbit.go), right after the script was looked up: it gets what Fleet
+// found and returns what Fleet goes on with. Fleet keeps no record of a device fetching a
+// script; for an erase that is exactly what has to be known (see custom_erase.go), and a
+// withdrawn erase must not be handed over. Every other script passes through untouched,
+// without a database call. An erase is not handed out at all while our own code is not
+// running (the device asks again): nothing could record the fetch.
+func customOnScriptFetch(ctx context.Context, hostID uint, script *fleet.HostScriptResult, err error) (*fleet.HostScriptResult, error) {
+	if err != nil || script == nil || script.HostID != hostID {
+		return script, err
+	}
+	nonce, ours := customEraseRequestID(script.ScriptContents)
+	if !ours {
+		return script, nil
+	}
+	if script.ExitCode != nil {
+		// Fleet hands a script out again after its result is in. Not an erase: it is for
+		// one run, and that run was answered.
+		return nil, customEraseNotHandedOut(ctx, "this erase was answered already")
+	}
+	if !customCoreReady.Load() || customCore.db == nil || customCore.ds == nil {
+		return nil, ctxerr.New(ctx, "erases are not handed out while Fleet's custom features are not running")
+	}
+	if err := customEraseOnScriptFetch(ctx, hostID, script.ExecutionID, nonce); err != nil {
+		return nil, err
+	}
+	return script, nil
+}
 
 // customScriptResultsInline makes customOnScriptResult do its work before returning.
 // Only tests set it, to see the effect of a result right away.

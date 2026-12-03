@@ -1,0 +1,51 @@
+// CUSTOM: passwords. The "Change password" dialog of a host.
+.custom-change-password {
+  &__form,
+  &__result {
+    @include vertical-form-layout;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  &__help {
+    color: $ui-fleet-black-75;
+    font-size: $x-small;
+  }
+
+  &__waiting {
+    display: flex;
+    align-items: center;
+    gap: $pad-medium;
+
+    // Fleet's spinner brings a page's worth of space with it.
+    .loading-spinner {
+      margin: 0;
+      padding: 0;
+    }
+  }
+
+  &__password {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: $pad-medium;
+    padding: $pad-medium;
+    border: 1px solid $ui-fleet-black-10;
+    border-radius: $border-radius;
+  }
+
+  // A typed password is shown as dots without being a browser password field.
+  &__masked:not(:placeholder-shown) {
+    -webkit-text-security: disc;
+  }
+
+  &__value {
+    flex: 1;
+    min-width: 180px;
+    font-family: "SourceCodePro", $monospace;
+    font-size: $medium;
+    letter-spacing: 1px;
+  }
+}

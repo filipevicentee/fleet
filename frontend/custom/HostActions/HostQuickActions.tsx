@@ -2,6 +2,12 @@
 // Each runs a built-in script on the device (the server picks the macOS or the Windows
 // one), after a confirmation. Like "Change group", the entries are added to Fleet's
 // dropdown by small hooks, and the dialog lives in a component next to the host's name.
+// "Change password" (CUSTOM: passwords, Windows for now) is added the same way and opens
+// its own dialog, custom/ChangePassword. So is "Erase device" (CUSTOM: erase, Windows for
+// now, admins only), custom/EraseDevice, which also puts a marker next to the host's name
+// while an erase is on its way or was accepted.
+import ChangePasswordModal from "custom/ChangePassword";
+import EraseDeviceModal, { EraseStatusTag } from "custom/EraseDevice";
 import React, { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "react-query";
 
@@ -43,6 +49,10 @@ const QUICK_ACTIONS: Record<string, IQuickAction> = {
 /** Fleet's own "Run script" entry. Whoever gets it, on a device that can run scripts, gets ours. */
 const RUN_SCRIPT = "runScript";
 const SUPPORTED_PLATFORMS = ["darwin", "windows"];
+const CHANGE_PASSWORD = "customChangePassword";
+const PASSWORD_PLATFORMS = ["windows"];
+const ERASE_DEVICE = "customEraseDevice";
+const ERASE_PLATFORMS = ["windows"];
 
 const dialogListeners = new Set<(value: string) => void>();
 
@@ -52,33 +62,53 @@ const dialogListeners = new Set<(value: string) => void>();
  */
 export const addHostQuickActions = (
   options: IDropdownOption[],
-  hostPlatform: string
+  hostPlatform: string,
+  isGlobalAdmin = false
 ) => {
   const at = options.findIndex((o) => o.value === RUN_SCRIPT);
   if (at < 0 || !SUPPORTED_PLATFORMS.includes(hostPlatform)) return;
   if (options.some((o) => String(o.value) in QUICK_ACTIONS)) return;
-  options.splice(
-    at + 1,
-    0,
-    ...Object.entries(QUICK_ACTIONS).map(([value, { label }]) => ({
-      label,
-      value,
-      disabled: !!options[at].disabled,
-    }))
-  );
+  const disabled = !!options[at].disabled;
+  const entries = Object.entries(QUICK_ACTIONS).map(([value, { label }]) => ({
+    label,
+    value,
+    disabled,
+  }));
+  if (PASSWORD_PLATFORMS.includes(hostPlatform)) {
+    entries.push({
+      label: "Change password",
+      value: CHANGE_PASSWORD,
+      disabled,
+    });
+  }
+  // The one action that destroys what is on a device: admins only.
+  if (isGlobalAdmin && ERASE_PLATFORMS.includes(hostPlatform)) {
+    entries.push({ label: "Erase device", value: ERASE_DEVICE, disabled });
+  }
+  options.splice(at + 1, 0, ...entries);
 };
 
 /** Hooked into the same dropdown: our entries open our dialog, every other one goes on to Fleet. */
 export const withHostQuickActions = (onSelect: (value: string) => void) => (
   value: string
 ) => {
-  if (value in QUICK_ACTIONS) dialogListeners.forEach((l) => l(value));
-  else onSelect(value);
+  if (
+    value in QUICK_ACTIONS ||
+    value === CHANGE_PASSWORD ||
+    value === ERASE_DEVICE
+  ) {
+    dialogListeners.forEach((l) => l(value));
+  } else onSelect(value);
 };
 
 interface IHostQuickActionsProps {
   /** The host as shown in the host header (`summaryData`). */
-  host: { id: number; display_name?: string; status?: string };
+  host: {
+    id: number;
+    display_name?: string;
+    status?: string;
+    platform?: string;
+  };
   deviceUser?: boolean;
 }
 
@@ -96,12 +126,18 @@ const HostQuickActionsInner = ({
 }: IHostQuickActionsProps) => {
   const queryClient = useQueryClient();
   const [picked, setPicked] = useState<IQuickAction | null>(null);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [isErasing, setIsErasing] = useState(false);
   const hostId = host?.id;
   const enabled = !deviceUser && !!hostId;
 
   useEffect(() => {
     if (!enabled) return undefined;
-    const open = (value: string) => setPicked(QUICK_ACTIONS[value] ?? null);
+    const open = (value: string) => {
+      if (value === CHANGE_PASSWORD) setIsChangingPassword(true);
+      else if (value === ERASE_DEVICE) setIsErasing(true);
+      else setPicked(QUICK_ACTIONS[value] ?? null);
+    };
     dialogListeners.add(open);
     return () => {
       dialogListeners.delete(open);
@@ -128,37 +164,69 @@ const HostQuickActionsInner = ({
     }
   );
 
-  if (!enabled || !picked) return null;
+  if (!enabled) return null;
+
+  // Next to the host's name while an erase is on its way or was accepted; a click shows it.
+  const eraseTag = ERASE_PLATFORMS.includes(host.platform ?? "") ? (
+    <EraseStatusTag hostId={hostId} onClick={() => setIsErasing(true)} />
+  ) : null;
 
   const close = () => setPicked(null);
-  return (
-    <Modal title={picked.label} onExit={close}>
-      <>
-        <p>
-          <strong>{name}</strong> {picked.happens} one minute after it gets the
-          request. Whoever is using it sees a warning first, and unsaved work is
-          lost.
-        </p>
-        {host.status !== "online" && (
+  const renderDialog = () => {
+    if (isErasing) {
+      return (
+        <EraseDeviceModal
+          key={hostId}
+          host={host}
+          onExit={() => setIsErasing(false)}
+        />
+      );
+    }
+    if (isChangingPassword) {
+      return (
+        <ChangePasswordModal
+          host={host}
+          onExit={() => setIsChangingPassword(false)}
+        />
+      );
+    }
+    if (!picked) return null;
+    return (
+      <Modal title={picked.label} onExit={close}>
+        <>
           <p>
-            This device is offline. The {picked.noun} happens the next time it
-            connects to Fleet, which can be much later.
+            <strong>{name}</strong> {picked.happens} one minute after it gets
+            the request. Whoever is using it sees a warning first, and unsaved
+            work is lost.
           </p>
-        )}
-        <div className="modal-cta-wrap">
-          <Button
-            onClick={() => run(picked.action)}
-            isLoading={isLoading}
-            disabled={isLoading}
-          >
-            {picked.label}
-          </Button>
-          <Button variant="secondary" onClick={close} disabled={isLoading}>
-            Cancel
-          </Button>
-        </div>
-      </>
-    </Modal>
+          {host.status !== "online" && (
+            <p>
+              This device is offline. The {picked.noun} happens the next time it
+              connects to Fleet, which can be much later.
+            </p>
+          )}
+          <div className="modal-cta-wrap">
+            <Button
+              onClick={() => run(picked.action)}
+              isLoading={isLoading}
+              disabled={isLoading}
+            >
+              {picked.label}
+            </Button>
+            <Button variant="secondary" onClick={close} disabled={isLoading}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      </Modal>
+    );
+  };
+
+  return (
+    <>
+      {eraseTag}
+      {renderDialog()}
+    </>
   );
 };
 

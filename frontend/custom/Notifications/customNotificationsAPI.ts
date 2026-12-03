@@ -7,7 +7,15 @@ export type CustomNotificationType =
   | "script_failed"
   | "check_not_answering"
   | "recovery_key_shown"
-  | "new_device";
+  | "new_device"
+  | "password_changed"
+  | "password_shown"
+  | "erase_requested"
+  | "erase_started"
+  | "erase_failed"
+  | "erase_not_stopped"
+  | "erase_unconfirmed"
+  | "erase_unclear";
 
 export interface ICustomNotification {
   id: number;
@@ -19,7 +27,7 @@ export interface ICustomNotification {
   policy_id?: number;
   policy_name?: string;
   script_name?: string;
-  /** Who did it (for "recovery key shown"). */
+  /** Who did it (for "recovery key shown", "password changed" and "password shown"). */
   actor?: string;
   detail?: string;
   created_at: string;
@@ -71,6 +79,12 @@ export default {
 
   done: (id: number) => sendRequest("POST", `${base}/${id}/done`),
 
-  runs: (): Promise<{ runs: ICustomScriptRun[] }> =>
-    sendRequest("GET", "/latest/fleet/custom/script_runs"),
+  /** Every run, or only the ones a failing policy started. */
+  runs: (policyId?: number): Promise<{ runs: ICustomScriptRun[] }> =>
+    sendRequest(
+      "GET",
+      `/latest/fleet/custom/script_runs${
+        policyId ? `?policy_id=${policyId}` : ""
+      }`
+    ),
 };

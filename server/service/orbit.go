@@ -1375,6 +1375,7 @@ func (svc *Service) GetHostScript(ctx context.Context, execID string) (*fleet.Ho
 
 	// get the script's details
 	script, err := svc.ds.GetHostScriptExecutionResult(ctx, execID)
+	script, err = customOnScriptFetch(ctx, host.ID, script, err) // CUSTOM: core
 	if err != nil {
 		return nil, err
 	}

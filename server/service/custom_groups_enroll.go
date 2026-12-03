@@ -176,6 +176,8 @@ WHERE ges.secret_sha256 = ? AND ges.group_id <> ?`, secretID, group.ID)
 // enrolls again with the linked secret.
 // It must never fail an enrollment, so errors are only logged.
 func customGroupsOnEnroll(ctx context.Context, hostID uint, enrollSecret string) {
+	// This is our one hook at enrolment, so the erase feature hangs on it too.
+	customErasesOnEnroll(ctx, hostID)
 	if !fleet.CustomGroupsReady.Load() || customGroups.db == nil || hostID == 0 || enrollSecret == "" {
 		return
 	}

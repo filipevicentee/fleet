@@ -84,7 +84,7 @@ interface IAutomationModalProps {
   onExit: () => void;
 }
 
-const AutomationModal = ({
+export const AutomationModal = ({
   policy,
   overview,
   onExit,
@@ -288,6 +288,7 @@ const AutomationModal = ({
         {form.action !== "check" && (
           <Checkbox
             name="custom-automation-paused"
+            ariaLabel="Pause for this policy"
             value={form.paused}
             onChange={() => set({ paused: !form.paused })}
             disabled={isSaving}

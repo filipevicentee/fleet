@@ -11,7 +11,7 @@ import customAutomationAPI, {
 } from "custom/PolicyAutomation/customAutomationAPI";
 import React, { useContext, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
-import { InjectedRouter, Link } from "react-router";
+import { InjectedRouter } from "react-router";
 import { Tab, TabList, Tabs } from "react-tabs";
 
 import Button from "components/buttons/Button";
@@ -31,7 +31,6 @@ import TabText from "components/TabText";
 import { notify } from "components/ToastNotification";
 import { AppContext } from "context/app";
 import { getErrorReason } from "interfaces/errors";
-import PATHS from "router/paths";
 
 import customNotificationsAPI, {
   CustomNotificationFilter,
@@ -42,6 +41,9 @@ import customNotificationsAPI, {
 } from "./customNotificationsAPI";
 import { OPEN_COUNT_QUERY_KEY } from "./NavBadge";
 import { AUTOMATION_QUERY_KEY, NOTIFICATIONS_PATH, RUNS_PATH } from "./paths";
+import { Device, ICell, runColumns } from "./runs";
+
+export { runResult, runStartedBy } from "./runs";
 
 const baseClass = "custom-notifications";
 
@@ -52,6 +54,14 @@ export const TYPE_LABELS: Record<CustomNotificationType, string> = {
   check_not_answering: "Check not answering",
   recovery_key_shown: "Recovery key shown",
   new_device: "New device added",
+  password_changed: "Password changed",
+  password_shown: "Password shown",
+  erase_requested: "Erase requested",
+  erase_started: "Erase started",
+  erase_failed: "Erase did not happen",
+  erase_not_stopped: "Erase could not be stopped",
+  erase_unconfirmed: "Erase not confirmed",
+  erase_unclear: "Erase answer unclear",
 };
 
 const FILTERS: { value: CustomNotificationFilter; label: string }[] = [
@@ -68,11 +78,12 @@ const EMPTY: Record<
   attention: {
     header: "Nothing needs attention",
     info:
-      "A device that fails a policy set to notify, a fix that did not help, a script that failed or a check that is not answering shows up here.",
+      "A device that fails a policy set to notify, a fix that did not help, a script that failed, a check that is not answering or an erase that did not happen shows up here.",
   },
   info: {
     header: "Nothing yet",
-    info: "New devices and shown recovery keys are recorded here.",
+    info:
+      "New devices, shown recovery keys, changed and shown passwords, and erases are recorded here.",
   },
   closed: {
     header: "Nothing closed yet",
@@ -80,28 +91,6 @@ const EMPTY: Record<
   },
   all: { header: "No notifications", info: "Nothing has happened yet." },
 };
-
-interface ICell<T, V = string> {
-  cell: { value: V };
-  row: { original: T };
-}
-
-const Device = ({
-  id,
-  name,
-  exists,
-}: {
-  id: number;
-  name: string;
-  exists: boolean;
-}) =>
-  exists ? (
-    <Link to={PATHS.HOST_DETAILS(id)}>{name}</Link>
-  ) : (
-    <span title="This device was deleted from Fleet">
-      {name || "A deleted device"}
-    </span>
-  );
 
 /** The sentence that says what happened. */
 export const NotificationText = ({ n }: { n: ICustomNotification }) => {
@@ -144,6 +133,35 @@ export const NotificationText = ({ n }: { n: ICustomNotification }) => {
       );
     case "new_device":
       return <>{device} was added</>;
+    case "password_changed":
+      return (
+        <>
+          {n.actor || "Someone"} changed the password of an account on {device}
+        </>
+      );
+    case "erase_requested":
+      return (
+        <>
+          {n.actor || "Someone"} asked for {device} to be erased
+        </>
+      );
+    case "erase_started":
+      return <>{device} accepted the erase and is erasing itself</>;
+    case "erase_failed":
+      return <>{device} was not erased</>;
+    case "erase_not_stopped":
+      return <>{device} is erasing itself although the erase was canceled</>;
+    case "erase_unconfirmed":
+      return <>{device} picked up an erase and was set up again</>;
+    case "erase_unclear":
+      return <>{device} did not say whether it started erasing itself</>;
+    case "password_shown":
+      return (
+        <>
+          {n.actor || "Someone"} showed the new password of an account on{" "}
+          {device}
+        </>
+      );
     default:
       return <>{device}</>;
   }
@@ -276,6 +294,9 @@ const NotificationsTab = ({ canEdit }: { canEdit: boolean }) => {
       isLoading={false}
       columnConfigs={columns}
       data={rows}
+      // Newest first, as the server sends them (Fleet's table would otherwise re-order).
+      defaultSortHeader="created_at"
+      defaultSortDirection="desc"
       resultsTitle="notifications"
       showMarkAllPages={false}
       isAllPagesSelected={false}
@@ -313,89 +334,6 @@ const NotificationsTab = ({ canEdit }: { canEdit: boolean }) => {
 };
 
 // --- Automatic runs tab ---
-
-export const runResult = (run: ICustomScriptRun) => {
-  if (!run.finished_at) return "Waiting for the device";
-  if (run.exit_code === null) return "Canceled";
-  return run.exit_code === 0 ? "Ran" : `Failed (exit code ${run.exit_code})`;
-};
-
-export const runStartedBy = (run: ICustomScriptRun) => {
-  switch (run.source) {
-    case "policy":
-      return `Policy: ${run.policy_name || "deleted policy"}`;
-    case "user":
-      return run.user_email || "A user";
-    default:
-      return "Fleet, as a follow-up";
-  }
-};
-
-const runColumns = [
-  {
-    title: "When",
-    Header: "When",
-    accessor: "queued_at",
-    disableSortBy: true,
-    Cell: (props: ICell<ICustomScriptRun>) => (
-      <HumanTimeDiffWithDateTip timeString={props.cell.value} />
-    ),
-  },
-  {
-    title: "Device",
-    Header: "Device",
-    accessor: "host_name",
-    disableSortBy: true,
-    Cell: (props: ICell<ICustomScriptRun>) => (
-      <Device
-        id={props.row.original.host_id}
-        name={props.cell.value}
-        exists={props.row.original.host_exists}
-      />
-    ),
-  },
-  {
-    title: "Script",
-    Header: "Script",
-    accessor: "script_name",
-    disableSortBy: true,
-    // Not Fleet's TextCell: that cuts a long name short, and these are worth reading in full.
-    Cell: (props: ICell<ICustomScriptRun>) => (
-      <span className={`${baseClass}__wrap`}>{props.cell.value}</span>
-    ),
-  },
-  {
-    title: "Started by",
-    Header: "Started by",
-    accessor: "source",
-    disableSortBy: true,
-    Cell: (props: ICell<ICustomScriptRun>) => (
-      <span className={`${baseClass}__wrap`}>
-        {runStartedBy(props.row.original)}
-      </span>
-    ),
-  },
-  {
-    title: "Result",
-    Header: "Result",
-    accessor: "id",
-    id: "result",
-    disableSortBy: true,
-    Cell: (props: ICell<ICustomScriptRun, number>) => (
-      <div className={`${baseClass}__what`}>
-        <span>{runResult(props.row.original)}</span>
-        {props.row.original.summary && (
-          <span
-            className={`${baseClass}__detail`}
-            title={props.row.original.summary}
-          >
-            {props.row.original.summary}
-          </span>
-        )}
-      </div>
-    ),
-  },
-];
 
 const RunsTab = ({ canEdit }: { canEdit: boolean }) => {
   const queryClient = useQueryClient();
@@ -455,6 +393,8 @@ const RunsTab = ({ canEdit }: { canEdit: boolean }) => {
         isLoading={false}
         columnConfigs={runColumns}
         data={runs}
+        defaultSortHeader="queued_at"
+        defaultSortDirection="desc"
         resultsTitle="runs"
         showMarkAllPages={false}
         isAllPagesSelected={false}

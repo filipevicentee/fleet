@@ -6,8 +6,9 @@ package service
 // Four kinds need attention and stay open until the problem is gone or someone marks
 // them as done: a device fails a policy, a fix did not help, a script failed, a check is
 // not answering. There is at most one open entry per device and subject, so the same
-// problem is not reported again at every check-in. Two kinds are a record to read:
-// a recovery key was shown, a new device was added.
+// problem is not reported again at every check-in. Four kinds are a record to read:
+// a recovery key was shown, a new device was added, an account's password was changed,
+// that new password was shown.
 
 import (
 	"context"
@@ -34,6 +35,21 @@ const (
 	customNotifyNoAnswer      = "check_not_answering"
 	customNotifyKeyShown      = "recovery_key_shown"
 	customNotifyNewDevice     = "new_device"
+	// customNotifyPasswordChanged: a device changed an account's password as asked (custom_passwords.go).
+	customNotifyPasswordChanged = "password_changed"
+	// customNotifyPasswordShown: someone read that new password in Fleet.
+	customNotifyPasswordShown = "password_shown"
+	// Erasing a device (custom_erase.go): an admin asked for it, the device accepted it,
+	// and, needing attention, it could not be done.
+	customNotifyEraseRequested = "erase_requested"
+	customNotifyEraseStarted   = "erase_started"
+	customNotifyEraseFailed    = "erase_failed"
+	// An erase that had been canceled in Fleet and that the device carried out all the same.
+	customNotifyEraseNotStopped = "erase_not_stopped"
+	// A record: a device picked an erase up, never answered, and was then set up again.
+	customNotifyEraseUnconfirmed = "erase_unconfirmed"
+	// A device ran the erase script and did not say whether the erase was started.
+	customNotifyEraseUnclear = "erase_unclear"
 
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
@@ -93,7 +109,8 @@ type customNotification struct {
 
 func customNotificationNeedsAttention(kind string) bool {
 	switch kind {
-	case customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer:
+	case customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
+		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear:
 		return true
 	}
 	return false
@@ -279,7 +296,10 @@ func (customNotificationNotFound) Error() string       { return "Notification no
 func (customNotificationNotFound) IsNotFound() bool    { return true }
 func (customNotificationNotFound) IsClientError() bool { return true }
 
-var customAttentionTypes = []string{customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer}
+var customAttentionTypes = []string{
+	customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
+	customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
+}
 
 func customListNotificationsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customListNotificationsRequest)
@@ -292,7 +312,9 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 	case "", "attention":
 		where = `open_key IS NOT NULL`
 	case "info":
-		where = `type IN ('` + customNotifyKeyShown + `', '` + customNotifyNewDevice + `')`
+		where = `type IN ('` + customNotifyKeyShown + `', '` + customNotifyNewDevice + `', '` + customNotifyPasswordChanged +
+			`', '` + customNotifyPasswordShown + `', '` + customNotifyEraseRequested + `', '` + customNotifyEraseStarted +
+			`', '` + customNotifyEraseUnconfirmed + `')`
 	case "closed":
 		where = `closed_at IS NOT NULL`
 	case "all":

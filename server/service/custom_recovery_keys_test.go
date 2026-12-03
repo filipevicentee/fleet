@@ -297,8 +297,28 @@ func TestCustomCoreNotInitialized(t *testing.T) {
 		"notification done": func() (fleet.Errorer, error) {
 			return customDoneNotificationEndpoint(ctx, &customDoneNotificationRequest{ID: 1}, nil)
 		},
-		"script runs": func() (fleet.Errorer, error) { return customListScriptRunsEndpoint(ctx, nil, nil) },
-		"automation":  func() (fleet.Errorer, error) { return customGetAutomationEndpoint(ctx, nil, nil) },
+		"script runs": func() (fleet.Errorer, error) {
+			return customListScriptRunsEndpoint(ctx, &customListScriptRunsRequest{}, nil)
+		},
+		"password status": func() (fleet.Errorer, error) {
+			return customGetPasswordStatusEndpoint(ctx, &customPasswordRequest{ID: 1}, nil)
+		},
+		"password change": func() (fleet.Errorer, error) {
+			return customChangePasswordEndpoint(ctx, &customChangePasswordRequest{ID: 1, Username: "maria"}, nil)
+		},
+		"password reveal": func() (fleet.Errorer, error) {
+			return customRevealPasswordEndpoint(ctx, &customRevealPasswordRequest{ID: 1, ChangeID: 1}, nil)
+		},
+		"erase status": func() (fleet.Errorer, error) {
+			return customGetEraseStatusEndpoint(ctx, &customEraseRequest{ID: 1}, nil)
+		},
+		"erase": func() (fleet.Errorer, error) {
+			return customEraseHostEndpoint(ctx, &customEraseHostRequest{ID: 1, Confirm: "pc-1"}, nil)
+		},
+		"erase cancel": func() (fleet.Errorer, error) {
+			return customCancelEraseEndpoint(ctx, &customEraseRequest{ID: 1}, nil)
+		},
+		"automation": func() (fleet.Errorer, error) { return customGetAutomationEndpoint(ctx, nil, nil) },
 		"automation switch": func() (fleet.Errorer, error) {
 			return customSetAutomationEnabledEndpoint(ctx, &customSetAutomationEnabledRequest{}, nil)
 		},
@@ -353,12 +373,22 @@ func TestCustomCoreRoutesRegistered(t *testing.T) {
 		"GET /fleet/custom/automation",
 		"PUT /fleet/custom/automation",
 		"PUT /fleet/custom/automation/policies/{id:[0-9]+}",
+		"GET /fleet/custom/hosts/{id:[0-9]+}/password",
+		"POST /fleet/custom/hosts/{id:[0-9]+}/password",
+		"POST /fleet/custom/hosts/{id:[0-9]+}/password/reveal",
+		"GET /fleet/custom/hosts/{id:[0-9]+}/erase",
+		"POST /fleet/custom/hosts/{id:[0-9]+}/erase",
+		"POST /fleet/custom/hosts/{id:[0-9]+}/erase/cancel",
 	} {
 		assert.True(t, found[route], "route missing: %s", route)
 	}
 	// A recovery password is only ever returned by POST.
 	assert.False(t, found["GET /fleet/custom/hosts/{id:[0-9]+}/recovery_key/reveal"])
 	assert.False(t, found["GET /fleet/custom/recovery_keys/archive/{id:[0-9]+}/reveal"])
+	// A device is only ever erased by POST.
+	assert.False(t, found["GET /fleet/custom/hosts/{id:[0-9]+}/erase/cancel"])
+	// And so is a new password.
+	assert.False(t, found["GET /fleet/custom/hosts/{id:[0-9]+}/password/reveal"])
 }
 
 // Catches hooks lost in a merge. The startup and route hooks are checked in
@@ -393,6 +423,11 @@ func TestCustomRecoveryKeysHooksPresent(t *testing.T) {
 	save := strings.Index(string(b), "svc.ds.SetHostScriptExecutionResult(ctx, result, attemptNumber)")
 	assert.Greater(t, at, save, "the hook must come after Fleet has saved the result")
 	assert.Less(t, at-save, 300, "and right after it, before anything else can return early")
+
+	// Without this line Fleet cannot tell whether a device has picked an erase up, and a
+	// withdrawn erase could still be handed over.
+	assert.Contains(t, string(b),
+		"\tscript, err := svc.ds.GetHostScriptExecutionResult(ctx, execID)\n\tscript, err = customOnScriptFetch(ctx, host.ID, script, err) // CUSTOM: core\n\tif err != nil {\n")
 
 	// The scripts: the key is only sent together with the run's one-time value, and the
 	// recovery password is never handed to a PowerShell command (those can be logged).

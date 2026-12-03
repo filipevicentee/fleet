@@ -277,10 +277,23 @@ func TestCustomAutomationMySQL(t *testing.T) {
 	assert.Zero(t, c.openCount())
 
 	// --- The run list and the activity feed ---
-	resp, err := customListScriptRunsEndpoint(observer, nil, nil)
+	resp, err := customListScriptRunsEndpoint(observer, &customListScriptRunsRequest{}, nil)
 	require.NoError(t, err)
 	runs := resp.(customListScriptRunsResponse).Runs
 	require.Len(t, runs, 5)
+	// The policy's own page lists only the runs that policy started.
+	resp, err = customListScriptRunsEndpoint(observer, &customListScriptRunsRequest{PolicyID: fixPolicy.ID}, nil)
+	require.NoError(t, err)
+	ofPolicy := resp.(customListScriptRunsResponse).Runs
+	require.Len(t, ofPolicy, c.count(`SELECT COUNT(*) FROM custom_script_runs WHERE policy_id = ?`, fixPolicy.ID))
+	require.NotEmpty(t, ofPolicy)
+	for _, r := range ofPolicy {
+		require.NotNil(t, r.PolicyID)
+		assert.Equal(t, fixPolicy.ID, *r.PolicyID)
+	}
+	resp, err = customListScriptRunsEndpoint(observer, &customListScriptRunsRequest{PolicyID: fixPolicy.ID + 1000}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, resp.(customListScriptRunsResponse).Runs)
 	assert.Equal(t, retry.ExecutionID, runs[0].ExecutionID, "newest first")
 	assert.Equal(t, customRunByPolicy, runs[0].Source)
 	assert.Equal(t, "fix.ps1", runs[0].ScriptName)

@@ -1,3 +1,7 @@
+// CUSTOM: automation (our runs stand in for "../components/PolicyAutomationsActivitiesTable")
+import PolicyAutomationsActivitiesTable, {
+  PolicyOnFailure,
+} from "custom/PolicyAutomation/PolicyPage";
 import React, { useContext, useEffect, useState } from "react";
 import { useErrorHandler } from "react-error-boundary";
 import { useQuery } from "react-query";
@@ -43,7 +47,6 @@ import {
 import { addGravatarUrlToResource } from "utilities/helpers";
 import { getPathWithQueryParams } from "utilities/url";
 
-import PolicyAutomationsActivitiesTable from "../components/PolicyAutomationsActivitiesTable";
 import PolicyAutomationsModal from "../components/PolicyAutomationsModal";
 import PolicyLabelModal, {
   IPolicyLabelModalProps,
@@ -461,6 +464,8 @@ const PolicyDetailsPage = ({
                 {renderPlatforms()}
                 {renderLabels()}
                 {renderAutomations()}
+                {/* CUSTOM: automation */}
+                <PolicyOnFailure policy={storedPolicy} />
                 {renderAuthor()}
               </div>
               {renderResolution()}
