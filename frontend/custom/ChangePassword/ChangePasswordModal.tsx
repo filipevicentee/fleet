@@ -4,7 +4,8 @@
 // encrypted; the dialog then shows it on request. It is fetched only when "Show password"
 // or "Copy" is clicked (each fetch is recorded on the server), so what is blurred on
 // screen is a stand-in, never the real password. Typed: the device sets exactly that;
-// nothing is kept or shown afterwards.
+// nothing is kept or shown afterwards. A tick box has the device sign the account out
+// right after the change.
 import classnames from "classnames";
 import React, { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
@@ -44,6 +45,17 @@ export const typedPasswordProblem = (password: string) => {
   }
   if (password.length > PASSWORD_MAX_LENGTH) {
     return `Enter at most ${PASSWORD_MAX_LENGTH} characters`;
+  }
+  return "";
+};
+
+/** What became of signing the account out, when it plainly worked or was not needed. */
+const signOutSentence = (change: ICustomPasswordChange) => {
+  if (change.sign_out_result === "done") {
+    return " The account was signed out of the device.";
+  }
+  if (change.sign_out_result === "not_signed_in") {
+    return " The account was not signed in on the device, so there was nothing to sign out.";
   }
   return "";
 };
@@ -220,7 +232,7 @@ const Result = ({
           <Spinner size="x-small" centered={false} delay={0} />
           <span>
             Waiting for <b>{hostName}</b> to change the password of {account}
-            ...
+            {change.sign_out ? " and sign the account out" : ""}...
           </span>
         </div>
         <p className={`${baseClass}__help`}>
@@ -247,6 +259,7 @@ const Result = ({
           {change.force_change
             ? "Windows asks for a new password at the next sign-in."
             : "It stays the account's password until someone changes it."}
+          {signOutSentence(change)}
         </p>
         {change.note && <InfoBanner color="yellow">{change.note}</InfoBanner>}
         <div className={`${baseClass}__password`}>
@@ -316,6 +329,7 @@ const Result = ({
           {change.force_change
             ? "Windows asks for a new password at the next sign-in."
             : "It stays the account's password until someone changes it."}
+          {signOutSentence(change)}
         </p>
         {change.note && <InfoBanner color="yellow">{change.note}</InfoBanner>}
         <p className={`${baseClass}__help`}>
@@ -372,16 +386,19 @@ const ChangePasswordModal = ({ host, onExit }: IChangePasswordModalProps) => {
   // What IT typed; empty means "the device makes one". Dropped as soon as it was sent.
   const [typed, setTyped] = useState("");
   const [passwordError, setPasswordError] = useState("");
+  // Signing someone out closes what they have open: never on unless ticked for this change.
+  const [signOut, setSignOut] = useState(false);
   // null: not decided by the user yet. Then a request that is on its way, or whose
   // password can be read, is shown; anything else opens the form.
   const [formWanted, setFormWanted] = useState<boolean | null>(null);
 
   const { mutate: change, isLoading: isChanging } = useMutation(
     (account: string) =>
-      customPasswordAPI.change(hostId, account, forceChange, typed),
+      customPasswordAPI.change(hostId, account, forceChange, typed, signOut),
     {
       onSuccess: async (resp) => {
         setTyped("");
+        setSignOut(false);
         // An answer to an earlier question that is still on its way must not land on
         // top of this one: it would show the request before this one again.
         await queryClient.cancelQueries(queryKey);
@@ -497,6 +514,16 @@ const ChangePasswordModal = ({ host, onExit }: IChangePasswordModalProps) => {
         >
           Ask for a new password at the next sign-in
         </Checkbox>
+        <Checkbox
+          name="custom-change-password-sign-out"
+          ariaLabel="Sign the account out right after the change"
+          value={signOut}
+          onChange={() => setSignOut(!signOut)}
+          disabled={isChanging}
+          helpText="If the account is signed in on the device, Windows signs it out as soon as the password is set, so the new password is needed at once. Anything open and not saved in that session is lost."
+        >
+          Sign the account out right after the change
+        </Checkbox>
         <p className={`${baseClass}__help`}>
           Windows protects some of the user&apos;s data with the old password:
           passwords saved in Windows or in a browser on this device, and files
@@ -555,6 +582,7 @@ const ChangePasswordModal = ({ host, onExit }: IChangePasswordModalProps) => {
           setUsername("");
           setTyped("");
           setPasswordError("");
+          setSignOut(false);
           setFormWanted(true);
         }}
         onExit={onExit}

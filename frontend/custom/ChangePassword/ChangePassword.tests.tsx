@@ -38,6 +38,7 @@ const change = (
   username: "maria",
   force_change: true,
   typed: false,
+  sign_out: false,
   status: "pending",
   requested_by: "it@example.com",
   requested_at: new Date().toISOString(),
@@ -84,7 +85,7 @@ describe("ChangePasswordModal", () => {
     await user.click(screen.getByRole("button", { name: "Change password" }));
 
     await waitFor(() =>
-      expect(api.change).toHaveBeenCalledWith(7, "maria", true, "")
+      expect(api.change).toHaveBeenCalledWith(7, "maria", true, "", false)
     );
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Waiting for PC-1 to change the password of maria"
@@ -109,8 +110,91 @@ describe("ChangePasswordModal", () => {
     // The device's only account needs no picking.
     await user.click(screen.getByRole("button", { name: "Change password" }));
     await waitFor(() =>
-      expect(api.change).toHaveBeenCalledWith(7, "maria", false, "")
+      expect(api.change).toHaveBeenCalledWith(7, "maria", false, "", false)
     );
+  });
+
+  it("signs the account out right after the change only when IT ticks that, and says what came of it", async () => {
+    api.status.mockResolvedValue(overview({ accounts: ["maria"] }));
+    api.change.mockResolvedValue(
+      overview({ latest: change({ sign_out: true }) })
+    );
+    const { user } = render(
+      <ChangePasswordModal host={host} onExit={jest.fn()} />
+    );
+
+    const signOut = await screen.findByRole("checkbox", {
+      name: /Sign the account out right after the change/,
+    });
+    // It closes what the user has open: never on by itself.
+    expect(signOut).not.toBeChecked();
+    expect(
+      screen.getByText(/Anything open and not saved in that session is lost/)
+    ).toBeVisible();
+    await user.click(signOut);
+    await user.click(screen.getByRole("button", { name: "Change password" }));
+    await waitFor(() =>
+      expect(api.change).toHaveBeenCalledWith(7, "maria", true, "", true)
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Waiting for PC-1 to change the password of maria and sign the account out..."
+    );
+  });
+
+  it("says that the account was signed out, was not signed in, or could not be signed out", async () => {
+    api.status.mockResolvedValue(
+      overview({ latest: ready({ sign_out: true, sign_out_result: "done" }) })
+    );
+    const first = render(
+      <ChangePasswordModal host={host} onExit={jest.fn()} />
+    );
+    expect(
+      await screen.findByText(/The account was signed out of the device\./)
+    ).toBeVisible();
+    // The next change does not sign anyone out unless that is ticked again.
+    await first.user.click(
+      screen.getByRole("button", { name: "Change another password" })
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /Sign the account out right after the change/,
+      })
+    ).not.toBeChecked();
+    first.unmount();
+
+    api.status.mockResolvedValue(
+      overview({
+        latest: ready({ sign_out: true, sign_out_result: "not_signed_in" }),
+      })
+    );
+    const second = render(
+      <ChangePasswordModal host={host} onExit={jest.fn()} />
+    );
+    expect(
+      await screen.findByText(/was not signed in on the device/)
+    ).toBeVisible();
+    second.unmount();
+
+    // What did not plainly work comes as a remark, in the server's words.
+    api.status.mockResolvedValue(
+      overview({
+        latest: ready({
+          sign_out: true,
+          sign_out_result: "failed",
+          note:
+            "The password was changed, but the account could not be signed out.",
+        }),
+      })
+    );
+    render(<ChangePasswordModal host={host} onExit={jest.fn()} />);
+    expect(
+      await screen.findByText(
+        "The password was changed, but the account could not be signed out."
+      )
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/The account was signed out of the device/)
+    ).not.toBeInTheDocument();
   });
 
   it("sets a password IT typed, and has nothing to show afterwards", async () => {
@@ -135,7 +219,13 @@ describe("ChangePasswordModal", () => {
 
     await user.click(screen.getByRole("button", { name: "Change password" }));
     await waitFor(() =>
-      expect(api.change).toHaveBeenCalledWith(7, "maria", true, "Summer-2026")
+      expect(api.change).toHaveBeenCalledWith(
+        7,
+        "maria",
+        true,
+        "Summer-2026",
+        false
+      )
     );
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Waiting for PC-1 to change the password of maria"

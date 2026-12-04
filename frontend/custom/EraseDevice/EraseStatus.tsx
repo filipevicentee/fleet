@@ -64,14 +64,18 @@ export const eraseTag = (
       kind: "warning",
     };
   }
-  if (latest.status !== "accepted" || latest.outcome === "returned") {
+  if (
+    latest.status !== "accepted" ||
+    latest.outcome === "returned" ||
+    latest.outcome === "dismissed"
+  ) {
     return null;
   }
   if (latest.outcome === "still_there") {
     return {
       text: "Erase did not go through",
       tip:
-        "This device accepted an erase but is still reporting to Fleet, so it was not erased.",
+        "This device accepted an erase and is reporting to Fleet again with the same agent as before: it was not erased, or it was put back as it was. Click to see it.",
       kind: "warning",
     };
   }
@@ -127,7 +131,12 @@ export const EraseKeyNote = ({
 }: IEraseKeyNoteProps) => {
   const { data } = useEraseStatus(hostId);
   const latest = data?.latest;
-  if (!latest || latest.status !== "accepted" || !latest.accepted_at) {
+  if (
+    !latest ||
+    latest.status !== "accepted" ||
+    !latest.accepted_at ||
+    latest.outcome === "dismissed"
+  ) {
     return null;
   }
   if (
@@ -142,7 +151,7 @@ export const EraseKeyNote = ({
       {latest.outcome === "still_there"
         ? `This device accepted an erase on ${formatEraseDate(
             latest.accepted_at
-          )} but was not erased, so this key still fits.`
+          )} and is reporting again as before, so this key should still fit.`
         : `This device accepted an erase on ${formatEraseDate(
             latest.accepted_at
           )}. If the erase went through, this key no longer opens it. A new key is stored by itself once the device is set up again.`}

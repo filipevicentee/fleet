@@ -332,6 +332,32 @@ describe("NotificationsPage", () => {
     ).toBeVisible();
   });
 
+  it("records who dismissed an erase that did not go through, with nothing to do", async () => {
+    mockedAPI.list.mockResolvedValue({
+      notifications: [
+        entry(13, {
+          type: "erase_dismissed",
+          host_id: 10,
+          host_name: "PC-10",
+          actor: "it@example.com",
+          detail:
+            '"Erase did not go through" was dismissed for this device. It had accepted an erase on 2026-12-04 11:48 UTC and went on reporting to Fleet.',
+          needs_attention: false,
+          open: false,
+        }),
+      ],
+      open_count: 0,
+    });
+    renderAs("admin")(page());
+    const row = (await screen.findByText("Erase dismissed")).closest("tr");
+    expect(row).toHaveTextContent(
+      'it@example.com dismissed "Erase did not go through" for PC-10'
+    );
+    expect(
+      screen.queryByRole("button", { name: /Mark as done/ })
+    ).not.toBeInTheDocument();
+  });
+
   it("says so when nothing needs attention", async () => {
     mockedAPI.list.mockResolvedValue({ notifications: [], open_count: 0 });
     renderAs("admin")(page());

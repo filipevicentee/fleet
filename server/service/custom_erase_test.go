@@ -180,6 +180,12 @@ $reagentc = {
     # The words differ from one language of Windows to the next; the place does not.
     return [pscustomobject]@{ Code = 0; Text = "Estado do Windows RE:   ...` + "`n" + `Localizacao do Windows RE: $place` + "`n" + `" }
 }
+# How much is free on the system drive, in bytes as Windows gives it; nothing when it will not say.
+$free = {
+    $global:Fake.freeAsked = [int]$global:Fake.freeAsked + 1
+    if ($null -eq $global:Fake.freeBytes) { return $null }
+    return [long]$global:Fake.freeBytes
+}
 # Windows' list of scheduled tasks, as far as the script is concerned: one task, known by its note.
 $task = {
     param($What, $Encoded, $At, $Note)
@@ -229,7 +235,7 @@ foreach ($name in 'Register-ScheduledTask', 'Unregister-ScheduledTask', 'Get-Sch
     Set-Item -Path "function:global:$name" -Value ([scriptblock]::Create("` + "`$global:Fake.realTaskCalls += '$name'; throw 'stand-in for ${name}: tests set up no task'" + `"))
 }
 
-$arguments = @{ ReagentcProvider = $reagentc; NodeKeyFile = $keyFile }
+$arguments = @{ ReagentcProvider = $reagentc; NodeKeyFile = $keyFile; FreeSpaceProvider = $free }
 if ($global:Fake.noTaskStandIn) {
     # A variable of that name, as a PowerShell profile on a device could define one: the
     # script must not take it for its own.
@@ -258,6 +264,9 @@ type customPSEraseDevice struct {
 	RecoveryCanBeEnabled bool             `json:"recoveryCanBeEnabled"`
 	Volumes              []customPSVolume `json:"volumes"`
 	Bridge               bool             `json:"bridge"`
+	// FreeBytes is what is free on the system drive; nil when Windows will not say.
+	FreeBytes *int64 `json:"freeBytes"`
+	FreeAsked int    `json:"freeAsked"`
 	// InstalledAt is when the device's Windows was installed.
 	InstalledAt string `json:"installedAt"`
 	// NodeKey is the agent's enrolment key on the device (NoKeyFile: there is none).
@@ -303,9 +312,11 @@ func TestCustomEraseScriptInPowerShell(t *testing.T) {
 	const requestID, nodeKey = "0123456789abcdef0123456789abcdef", "3c2f6f0e-test-orbit-node-key"
 	theScript := customRenderErase(requestID, asked, customEnrollmentFingerprint(&fleet.Host{OrbitNodeKey: new(nodeKey)}))
 	ourNote, olderNote := "Fleet erase "+requestID, "Fleet erase ffffffffffffffffffffffffffffffff"
+	const gb = int64(1) << 30
 	newDevice := func() *customPSEraseDevice {
 		return &customPSEraseDevice{
 			Recovery: true, Bridge: true, Reagentc: []string{}, RealTaskCalls: []string{}, TaskCalls: []string{},
+			FreeBytes:   new(100 * gb),
 			InstalledAt: asked.AddDate(-1, 0, 0).Format(time.RFC3339), NodeKey: nodeKey,
 			Volumes: []customPSVolume{{Letter: "C", DriveType: "Fixed", FileSystem: "NTFS", Bus: "NVMe"}},
 		}
@@ -336,7 +347,7 @@ func TestCustomEraseScriptInPowerShell(t *testing.T) {
 		assert.Nil(t, d.TaskNote)
 	}
 
-	t.Run("a device Windows can erase: the protected wipe is set to start in a minute", func(t *testing.T) {
+	t.Run("a device Windows can erase: the wipe is set to start in a minute", func(t *testing.T) {
 		d := newDevice()
 		output, code := run(d)
 		require.Equal(t, 0, code, output)
@@ -345,8 +356,10 @@ func TestCustomEraseScriptInPowerShell(t *testing.T) {
 		assert.Equal(t, "erase: accepted. This device erases itself in about a minute and will not report again.", customScriptSummary(output, 0))
 		command := d.command(t)
 		assert.Contains(t, command, "'MDM_RemoteWipe'")
-		assert.Contains(t, command, "'doWipeProtectedMethod'", "the wipe that goes on if the device is switched off half-way")
-		assert.NotContains(t, command, "doWipeMethod")
+		assert.Contains(t, command, "'doWipeMethod'", "Windows' ordinary wipe")
+		// The protected kind left PCs with HP's recovery partitions unable to start.
+		assert.NotContains(t, command, "Protected")
+		assert.Equal(t, 1, d.FreeAsked, "the room on the system drive was looked at")
 		at, err := time.Parse(time.RFC3339, d.TaskAt)
 		require.NoError(t, err)
 		assert.WithinDuration(t, time.Now().Add(time.Minute), at, 45*time.Second, "late enough for the agent to report first")
@@ -409,6 +422,7 @@ func TestCustomEraseScriptInPowerShell(t *testing.T) {
 			"Drive D: is locked by BitLocker": func(d *customPSEraseDevice) {
 				d.Volumes = append(d.Volumes, customPSVolume{Letter: "D", DriveType: "Fixed", FileSystem: "NTFS", Bus: "SATA", Locked: true})
 			},
+			"has only 2 GB free":                             func(d *customPSEraseDevice) { d.FreeBytes = new(2 * gb) },
 			"enrolled anew since this erase was asked for":   func(d *customPSEraseDevice) { d.NodeKey = "another-agent-enrolment-key" },
 			"after this erase was asked for":                 func(d *customPSEraseDevice) { d.InstalledAt = asked.Add(2 * time.Hour).Format(time.RFC3339) },
 			"does not offer its erase function":              func(d *customPSEraseDevice) { d.Bridge = false },
@@ -581,11 +595,55 @@ func TestCustomEraseScriptInPowerShell(t *testing.T) {
 		refused(t, d, output, code, "Drive E: cannot be read")
 	})
 
+	t.Run("the system drive is nearly full: refused, with how much is free", func(t *testing.T) {
+		d := newDevice()
+		d.FreeBytes = new(3*gb + gb/4) // 3.25 GB
+		output, code := run(d)
+		refused(t, d, output, code, "has only 3.2 GB free, and Windows needs room there to set itself up again")
+		assert.Contains(t, customScriptSummary(output, 1), "Free up at least 10 GB and ask again.")
+		assert.Regexp(t, `^Drive [A-Z]: has only `, customScriptSummary(output, 1), "the system drive, by its letter")
+
+		// A little under what is asked for never reads as the amount that would do.
+		d = newDevice()
+		d.FreeBytes = new(10*gb - 20<<20)
+		output, code = run(d)
+		refused(t, d, output, code, "has only 9.9 GB free")
+
+		// Nothing at all free.
+		d = newDevice()
+		d.FreeBytes = new(int64(0))
+		output, code = run(d)
+		refused(t, d, output, code, "has only 0 GB free")
+
+		// Exactly enough.
+		d = newDevice()
+		d.FreeBytes = new(10 * gb)
+		output, code = run(d)
+		require.Equal(t, 0, code, output)
+		assert.Contains(t, output, customEraseMarker)
+
+		// Windows will not say how much is free: that is not a reason to refuse.
+		d = newDevice()
+		d.FreeBytes = nil
+		output, code = run(d)
+		require.Equal(t, 0, code, output)
+		assert.Contains(t, output, customEraseMarker)
+		assert.Equal(t, 1, d.FreeAsked)
+	})
+
 	t.Run("when it refuses, it has changed nothing: the Recovery Environment is only switched on once all else is fine", func(t *testing.T) {
 		d := newDevice()
 		d.Recovery, d.RecoveryCanBeEnabled = false, true
-		d.Volumes = append(d.Volumes, customPSVolume{Letter: "D", DriveType: "Fixed", FileSystem: "NTFS", Bus: "SATA", Locked: true})
+		d.FreeBytes = new(2 * gb)
 		output, code := run(d)
+		refused(t, d, output, code, "has only 2 GB free")
+		assert.Empty(t, d.Reagentc)
+		assert.False(t, d.Recovery)
+
+		d = newDevice()
+		d.Recovery, d.RecoveryCanBeEnabled = false, true
+		d.Volumes = append(d.Volumes, customPSVolume{Letter: "D", DriveType: "Fixed", FileSystem: "NTFS", Bus: "SATA", Locked: true})
+		output, code = run(d)
 		refused(t, d, output, code, "Drive D: is locked by BitLocker")
 		assert.Empty(t, d.Reagentc)
 		assert.False(t, d.Recovery)
@@ -706,4 +764,42 @@ func TestCustomEraseScriptLooksForItsTask(t *testing.T) {
 	assert.Contains(t, output, "SECOND=threw ObjectNotFound: The command could not be loaded.\n", "an error of the same category for another reason is not an answer")
 	assert.Contains(t, output, "THIRD=Fleet erase abc\n", "a task's note")
 	assert.Contains(t, output, "FOURTH=True//\n", "a task without a note is still a task")
+}
+
+// The script's own look at how much is free on the system drive, on the Windows the tests
+// run on (it only reads): a number of bytes for a drive that is there, and nothing, not
+// zero, for one Windows cannot tell about (zero would be taken for "full" and refuse).
+func TestCustomEraseScriptReadsFreeSpace(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("powershell.exe not found")
+	}
+	function := regexp.MustCompile(`(?s)\nfunction Get-SystemDriveFreeBytes \{.*?\n\}\n`).FindString(customEraseDevicePS1)
+	require.Contains(t, function, "[IO.DriveInfo]::new($env:SystemDrive)", "the function as the script has it")
+
+	dir := customPSWindowsTempDir(t, powershell)
+	script := filepath.Join(dir, "free.ps1")
+	lines := []string{
+		"$ErrorActionPreference = 'Stop'",
+		"$FreeSpaceProvider = $null",
+		strings.TrimSpace(function),
+		"$free = Get-SystemDriveFreeBytes",
+		`Write-Output "FIRST=$($null -ne $free)/$($free -gt 0)/$($free -lt 1PB)/$($free.GetType().Name)"`,
+		`Write-Output "SAME=$([math]::Abs($free - (Get-PSDrive -Name $env:SystemDrive.TrimEnd(':')).Free) -lt 1GB)"`,
+		// A drive letter with nothing behind it.
+		"$letter = [char[]](90..68) | Where-Object { -not (Test-Path \"${_}:\\\") } | Select-Object -First 1",
+		`$env:SystemDrive = "${letter}:"`,
+		"$free = Get-SystemDriveFreeBytes",
+		`Write-Output "SECOND=$($null -eq $free)"`,
+		"$env:SystemDrive = ''",
+		`Write-Output "THIRD=$($null -eq (Get-SystemDriveFreeBytes))"`,
+	}
+	require.NoError(t, os.WriteFile(script, []byte(strings.ReplaceAll(strings.Join(lines, "\n"), "\n", "\r\n")+"\r\n"), 0o600))
+	out, err := exec.Command(powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", customPSPath(t, script)).CombinedOutput() //nolint:gosec // test only
+	output := strings.ReplaceAll(string(out), "\r\n", "\n")
+	require.NoError(t, err, output)
+	assert.Contains(t, output, "FIRST=True/True/True/Int64\n", "a number of bytes for the system drive")
+	assert.Contains(t, output, "SAME=True\n", "the same as Windows says elsewhere")
+	assert.Contains(t, output, "SECOND=True\n", "a drive that is not there: not known, and not zero")
+	assert.Contains(t, output, "THIRD=True\n", "no system drive named: not known")
 }

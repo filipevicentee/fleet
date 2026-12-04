@@ -15,7 +15,12 @@ import { EraseKeyNote, EraseStatusTag, eraseTag } from "./EraseStatus";
 jest.mock("./customEraseAPI", () => ({
   __esModule: true,
   ...jest.requireActual("./customEraseAPI"),
-  default: { status: jest.fn(), erase: jest.fn(), cancel: jest.fn() },
+  default: {
+    status: jest.fn(),
+    erase: jest.fn(),
+    cancel: jest.fn(),
+    dismiss: jest.fn(),
+  },
 }));
 const api = customEraseAPI as jest.Mocked<typeof customEraseAPI>;
 
@@ -59,7 +64,16 @@ describe("EraseDeviceModal", () => {
     expect(
       screen.getByText(/Fleet cannot tell you when the erase has finished/)
     ).toBeVisible();
-    expect(screen.getByText(/can leave Windows unable to start/)).toBeVisible();
+    // What can stop it, and what a wipe that is cut short leaves behind.
+    expect(
+      screen.getByText(/the Windows drive has less than 10 GB free/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /it may start again as it was, or Windows may have to be installed again from a USB stick/
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/goes on even if/)).not.toBeInTheDocument();
     expect(
       screen.queryByText(/This device is offline/)
     ).not.toBeInTheDocument();
@@ -288,9 +302,119 @@ describe("EraseDeviceModal", () => {
     const { user } = render(
       <EraseDeviceModal host={host} onExit={jest.fn()} />
     );
-    expect(await screen.findByText(/it was not erased/)).toBeVisible();
+    // What Fleet saw, and no more than that.
+    expect(
+      await screen.findByText(
+        /is reporting to Fleet again with the same agent as before/
+      )
+    ).toBeVisible();
+    expect(
+      screen.getByText(/it was not erased, or it was put back as it was/)
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/Do not delete the device in Fleet/)
+    ).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Erase again" }));
     expect(screen.getByRole("button", { name: "Erase device" })).toBeDisabled();
+    expect(api.dismiss).not.toHaveBeenCalled();
+  });
+
+  it("lets an admin dismiss an erase that did not go through", async () => {
+    const stillThere = request({
+      status: "accepted",
+      accepted_at: "2026-12-03T10:01:00Z",
+      outcome: "still_there",
+    });
+    api.status.mockResolvedValue(overview({ latest: stillThere }));
+    api.dismiss.mockResolvedValue(
+      overview({ latest: { ...stillThere, outcome: "dismissed" } })
+    );
+    const success = jest.spyOn(notify, "success").mockImplementation(jest.fn());
+    const onExit = jest.fn();
+    const { user } = render(<EraseDeviceModal host={host} onExit={onExit} />);
+
+    expect(
+      await screen.findByText(/Dismissing changes nothing on the device/)
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(api.dismiss).toHaveBeenCalledWith(7));
+    await waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(success).toHaveBeenCalledWith(expect.stringMatching(/^Dismissed/));
+    expect(api.erase).not.toHaveBeenCalled();
+  });
+
+  it("says why when dismissing fails, and stays open", async () => {
+    api.status.mockResolvedValue(
+      overview({
+        latest: request({
+          status: "accepted",
+          accepted_at: "2026-12-03T10:01:00Z",
+          outcome: "still_there",
+        }),
+      })
+    );
+    api.dismiss.mockRejectedValue({
+      data: {
+        errors: [
+          {
+            name: "base",
+            reason:
+              "There is no erase that did not go through to dismiss for this device.",
+          },
+        ],
+      },
+    });
+    const failed = jest.spyOn(notify, "error").mockImplementation(jest.fn());
+    const onExit = jest.fn();
+    const { user } = render(<EraseDeviceModal host={host} onExit={onExit} />);
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() =>
+      expect(failed).toHaveBeenCalledWith(
+        "There is no erase that did not go through to dismiss for this device.",
+        expect.anything()
+      )
+    );
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it("offers only admins the dismissal", async () => {
+    api.status.mockResolvedValue(
+      overview({
+        can_erase: false,
+        latest: request({
+          status: "accepted",
+          accepted_at: "2026-12-03T10:01:00Z",
+          outcome: "still_there",
+        }),
+      })
+    );
+    render(<EraseDeviceModal host={host} onExit={jest.fn()} />);
+    expect(
+      await screen.findByText(/with the same agent as before/)
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Dismiss" })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Erase again" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows an ordinary device again once an erase was dismissed", async () => {
+    api.status.mockResolvedValue(
+      overview({
+        latest: request({
+          status: "accepted",
+          accepted_at: "2026-12-03T10:01:00Z",
+          outcome: "dismissed",
+        }),
+      })
+    );
+    render(<EraseDeviceModal host={host} onExit={jest.fn()} />);
+    expect(await screen.findByText("It cannot be undone.")).toBeVisible();
+    expect(
+      screen.queryByText(/with the same agent as before/)
+    ).not.toBeInTheDocument();
   });
 
   it("shows the device's reason when it refused", async () => {
@@ -358,9 +482,12 @@ describe("the marker next to the host's name", () => {
         request({ status: "unclear", picked_up_at: "2026-12-03T10:00:20Z" })
       )?.text
     ).toBe("Erase not confirmed");
-    // Back after the erase, withdrawn, or refused: an ordinary device again.
+    // Back after the erase, dismissed, withdrawn, or refused: an ordinary device again.
     expect(
       eraseTag(request({ status: "accepted", outcome: "returned" }))
+    ).toBeNull();
+    expect(
+      eraseTag(request({ status: "accepted", outcome: "dismissed" }))
     ).toBeNull();
     expect(eraseTag(request({ status: "canceled" }))).toBeNull();
     expect(eraseTag(request({ status: "failed" }))).toBeNull();
@@ -420,6 +547,19 @@ describe("the note under a BitLocker key", () => {
     render(
       <EraseKeyNote hostId={7} newestKeyStoredAt="2026-12-02T15:37:26Z" />
     );
-    expect(await screen.findByText(/so this key still fits/)).toBeVisible();
+    expect(
+      await screen.findByText(/so this key should still fit/)
+    ).toBeVisible();
+  });
+
+  it("says nothing once the erase was dismissed", async () => {
+    api.status.mockResolvedValue(
+      overview({ latest: { ...accepted, outcome: "dismissed" } })
+    );
+    const { container } = render(
+      <EraseKeyNote hostId={7} newestKeyStoredAt="2026-12-02T15:37:26Z" />
+    );
+    await waitFor(() => expect(api.status).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
   });
 });

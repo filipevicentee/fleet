@@ -82,35 +82,35 @@ func TestCustomChangePasswordScriptRendering(t *testing.T) {
 	nonce := strings.Repeat("ab", 16)
 
 	customRecoveryKeys.key = nil
-	_, err := customRenderChangePassword("maria", true, nonce, "")
+	_, err := customRenderChangePassword("maria", true, false, nonce, "")
 	var cannot customScriptCannotRun
 	require.ErrorAs(t, err, &cannot, "no escrow key: nothing to keep the password safe with")
 
 	customRecoveryKeys.key = newCustomTestEscrowKey(t)
-	script, err := customRenderChangePassword("maria", true, nonce, "")
+	script, err := customRenderChangePassword("maria", true, false, nonce, "")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(script, "$Nonce = '"+nonce+"'\n$UserB64 = 'bWFyaWE='\n$ForceChange = $true\n"), script[:120])
 	assert.Contains(t, script, "-----BEGIN CERTIFICATE-----")
 	assert.NotContains(t, script, customEscrowCertificatePlaceholder)
 
-	script, err = customRenderChangePassword("maria", false, nonce, "")
+	script, err = customRenderChangePassword("maria", false, false, nonce, "")
 	require.NoError(t, err)
 	assert.Contains(t, script, "$ForceChange = $false\n")
 
 	// A name never appears as text in the script, whatever is in it.
 	tricky := "x'; Remove-Item C:\\ -Recurse #"
 	require.False(t, customPasswordUsernameOK(tricky))
-	_, err = customRenderChangePassword(tricky, true, nonce, "")
+	_, err = customRenderChangePassword(tricky, true, false, nonce, "")
 	require.Error(t, err)
 	quoted := "it's $(whoami) `n"
-	script, err = customRenderChangePassword(quoted, true, nonce, "")
+	script, err = customRenderChangePassword(quoted, true, false, nonce, "")
 	require.NoError(t, err)
 	assert.NotContains(t, script, "whoami")
 	assert.Contains(t, script, "$UserB64 = '"+base64.StdEncoding.EncodeToString([]byte(quoted))+"'\n")
 
-	_, err = customRenderChangePassword("maria", true, "not-a-nonce", "")
+	_, err = customRenderChangePassword("maria", true, false, "not-a-nonce", "")
 	require.Error(t, err)
-	_, err = customRenderChangePassword("", true, nonce, "")
+	_, err = customRenderChangePassword("", true, false, nonce, "")
 	require.Error(t, err)
 
 	// The script is known to the runner, for Windows, and no policy can be set to run it.
@@ -213,6 +213,11 @@ func TestCustomPasswordChangeStatus(t *testing.T) {
 // Get-LocalUser and Set-LocalUser are replaced by stand-ins, and so is the account's
 // directory entry (flags, "must change at next sign-in"). Nothing on the machine running
 // the test is touched.
+//
+// Nobody is ever signed out by a test (it would be the person running it): $SessionProvider
+// stands in for Windows' sessions; without it the script's own lock for test runs refuses
+// ($env:FLEET_CUSTOM_TEST_RUN); and the calls into Windows cannot even be loaded here
+// (Add-Type only gives out assemblies).
 const customPSPasswordHarness = `param([string]$StateFile, [string]$ScriptFile)
 $ErrorActionPreference = 'Stop'
 $global:Fake = Get-Content -Raw -Encoding UTF8 -Path $StateFile | ConvertFrom-Json
@@ -254,6 +259,31 @@ $AccountEntryProvider = {
     return $entry
 }
 
+$env:FLEET_CUSTOM_TEST_RUN = '1'
+$SignOutWaitSeconds = 2
+$global:Fake.sessions = @($global:Fake.sessions | Where-Object { $_ })
+$global:Fake.sessionCalls = @($global:Fake.sessionCalls | Where-Object { $_ })
+if (-not $global:Fake.noSessionStandIn) {
+    $SessionProvider = {
+        param($What, $Value)
+        $askedBefore = @($global:Fake.sessionCalls | Where-Object { $_ -like 'signout *' }).Count -gt 0
+        $global:Fake.sessionCalls += "$What $Value"
+        if ($What -eq 'list') {
+            if ($global:Fake.failSessionList -or ($global:Fake.failSecondLook -and $askedBefore)) { throw 'Access is denied.' }
+            return @($global:Fake.sessions | Where-Object { $_.user -eq $Value } | ForEach-Object { [int]$_.id })
+        }
+        if ($global:Fake.failSignOut) { throw "Windows refused to sign session $Value out." }
+        if (-not $global:Fake.sessionsStay) {
+            $global:Fake.sessions = @($global:Fake.sessions | Where-Object { [int]$_.id -ne [int]$Value })
+        }
+    }
+}
+function Add-Type {
+    param([string]$AssemblyName, [string]$TypeDefinition, [string]$MemberDefinition, [string]$Namespace, [string]$Name)
+    if (-not $AssemblyName) { throw 'A test run does not load calls into Windows.' }
+    Microsoft.PowerShell.Utility\Add-Type -AssemblyName $AssemblyName
+}
+
 & $ScriptFile
 $code = $LASTEXITCODE
 Set-Content -Path $StateFile -Value ($global:Fake | ConvertTo-Json -Depth 6 -Compress) -Encoding UTF8
@@ -279,6 +309,20 @@ type customPSAccounts struct {
 	FailSetInfo bool              `json:"failSetInfo"`
 	// NodeKeyFile is the pretend device's agent key file (for a typed password).
 	NodeKeyFile string `json:"nodeKeyFile"`
+	// Who is signed in, and what the script asked of Windows' sessions ("list <account>",
+	// "signout <session>"). A session that is signed out is gone at once, unless SessionsStay.
+	Sessions         []customPSSession `json:"sessions"`
+	SessionCalls     []string          `json:"sessionCalls"`
+	FailSessionList  bool              `json:"failSessionList"`
+	FailSecondLook   bool              `json:"failSecondLook"`
+	FailSignOut      bool              `json:"failSignOut"`
+	SessionsStay     bool              `json:"sessionsStay"`
+	NoSessionStandIn bool              `json:"noSessionStandIn"`
+}
+
+type customPSSession struct {
+	ID   int    `json:"id"`
+	User string `json:"user"`
 }
 
 func (d *customPSAccounts) account(name string) *customPSAccount {
@@ -416,18 +460,208 @@ func TestCustomTypedPassword(t *testing.T) {
 	old := customRecoveryKeys
 	t.Cleanup(func() { customRecoveryKeys = old })
 	customRecoveryKeys.key = newCustomTestEscrowKey(t)
-	script, err := customRenderChangePassword("maria", true, nonce, "CUSTOM_PW_ABAB")
+	script, err := customRenderChangePassword("maria", true, false, nonce, "CUSTOM_PW_ABAB")
 	require.NoError(t, err)
-	assert.Contains(t, script, "$ForceChange = $true\n$TypedSealed = '$FLEET_SECRET_CUSTOM_PW_ABAB'\n")
+	assert.Contains(t, script, "$ForceChange = $true\n$SignOut = $false\n$TypedSealed = '$FLEET_SECRET_CUSTOM_PW_ABAB'\n")
 	assert.Equal(t, []string{"CUSTOM_PW_ABAB"}, fleet.ContainsPrefixVars(script, fleet.ServerSecretPrefix),
 		"exactly one thing for Fleet to fill in")
-	_, err = customRenderChangePassword("maria", true, nonce, "lower case; or worse'")
+	_, err = customRenderChangePassword("maria", true, false, nonce, "lower case; or worse'")
 	require.Error(t, err)
 	// And a script for a random password has nothing for Fleet to fill in.
-	script, err = customRenderChangePassword("maria", true, nonce, "")
+	script, err = customRenderChangePassword("maria", true, false, nonce, "")
 	require.NoError(t, err)
 	assert.NotContains(t, script, "$TypedSealed = '$")
 	assert.Empty(t, fleet.ContainsPrefixVars(script, fleet.ServerSecretPrefix))
+}
+
+func TestCustomPasswordSignOut(t *testing.T) {
+	old := customRecoveryKeys
+	t.Cleanup(func() { customRecoveryKeys = old })
+	customRecoveryKeys.key = newCustomTestEscrowKey(t)
+	nonce := strings.Repeat("ab", 16)
+
+	// Signing out is something the script is told to do, never something it does by itself.
+	script, err := customRenderChangePassword("maria", true, false, nonce, "")
+	require.NoError(t, err)
+	assert.Contains(t, script, "$ForceChange = $true\n$SignOut = $false\n# CUSTOM: passwords.")
+	script, err = customRenderChangePassword("maria", false, true, nonce, "")
+	require.NoError(t, err)
+	assert.Contains(t, script, "$ForceChange = $false\n$SignOut = $true\n# CUSTOM: passwords.")
+	script, err = customRenderChangePassword("maria", true, true, nonce, "CUSTOM_PW_ABAB")
+	require.NoError(t, err)
+	assert.Contains(t, script, "$SignOut = $true\n$TypedSealed = '$FLEET_SECRET_CUSTOM_PW_ABAB'\n# CUSTOM: passwords.")
+	// And a script nobody put anything above signs nobody out.
+	assert.Contains(t, customChangePasswordPS1, "if ($null -eq $SignOut) { $SignOut = $false }")
+
+	// What the device says about it: one of four keywords, anything else is nothing said.
+	for said, want := range map[string]string{
+		"signout: done":                           customPasswordSignOutDone,
+		"signout:not_signed_in\r":                 customPasswordSignOutNotSignedIn,
+		"  signout:  started  ":                   customPasswordSignOutStarted,
+		"signout: failed":                         customPasswordSignOutFailed,
+		"":                                        customPasswordSignOutUnknown,
+		"signout: <b>whatever a device says</b>":  customPasswordSignOutUnknown,
+		"signout: failed\nsignout: done":          customPasswordSignOutDone,
+		"note: signout: done":                     customPasswordSignOutUnknown,
+		"signout: done\nsignout: something else":  customPasswordSignOutDone,
+		"warning: could not sign 'maria' out: no": customPasswordSignOutUnknown,
+	} {
+		output := customTypedPasswordMarker + "\n" + said + "\npassword_changed: maria\n"
+		rest, _ := customParseRemarks(output)
+		assert.Equal(t, want, customParseSignOut(rest), "%q", said)
+	}
+	// Every outcome that is not plainly fine has words for IT, and the fine ones have none.
+	for _, outcome := range []string{customPasswordSignOutStarted, customPasswordSignOutFailed, customPasswordSignOutUnknown} {
+		assert.NotEmpty(t, customPasswordSignOutRemarks[outcome], outcome)
+	}
+	assert.Empty(t, customPasswordSignOutRemarks[customPasswordSignOutDone])
+	assert.Empty(t, customPasswordSignOutRemarks[customPasswordSignOutNotSignedIn])
+}
+
+// The part of the script that finds out who is signed in, run for real: it only reads.
+// (What signs a session out is never run by a test; see TestCustomChangePasswordScriptNeverSignsOutInATest.)
+func TestCustomChangePasswordScriptReadsSessions(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("powershell.exe not found")
+	}
+	source := regexp.MustCompile(`(?s)\n\$SessionListSource = @'\n.*?\n'@\n`).FindString(customChangePasswordPS1)
+	require.Contains(t, source, "WTSEnumerateSessionsW", "the session list as the script has it")
+	pick := regexp.MustCompile(`(?s)\nfunction Select-AccountSessions \{.*?\n\}\n`).FindString(customChangePasswordPS1)
+	require.Contains(t, pick, "Translate([Security.Principal.SecurityIdentifier])", "the function as the script has it")
+	list := regexp.MustCompile(`(?s)\nfunction Get-AccountSessions \{.*?\n\}\n`).FindString(customChangePasswordPS1)
+	require.Contains(t, list, "[FleetCustomSessionList]::Read()", "the function as the script has it")
+	// Nothing in what is run here can sign anyone out; if that ever changes, nothing is run.
+	for _, part := range []string{source, pick, list} {
+		require.NotContains(t, strings.ToLower(part), "logoff")
+		require.NotContains(t, part, "Stop-AccountSession")
+		require.NotContains(t, part, "MemberDefinition")
+	}
+
+	dir := customPSWindowsTempDir(t, powershell)
+	script := filepath.Join(dir, "sessions.ps1")
+	lines := []string{
+		"$ErrorActionPreference = 'Stop'",
+		"Remove-Item Env:FLEET_CUSTOM_TEST_RUN -ErrorAction SilentlyContinue",
+		"$SessionProvider = $null",
+		// Only the list that reads can be loaded here.
+		"function Add-Type { param([string]$TypeDefinition, [string]$MemberDefinition, [string]$Namespace, [string]$Name, [string]$AssemblyName)",
+		"    if ($MemberDefinition -or $AssemblyName -or -not $TypeDefinition -or $TypeDefinition -match 'Logoff') { throw 'This test only loads what reads.' }",
+		"    Microsoft.PowerShell.Utility\\Add-Type -TypeDefinition $TypeDefinition }",
+		strings.TrimSpace(source),
+		strings.TrimSpace(pick),
+		strings.TrimSpace(list),
+		"$own = [Diagnostics.Process]::GetCurrentProcess().SessionId",
+		"$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+		`Write-Output "OWN-SESSION=$own"`,
+		// The function first: it is what loads the list, as on a device.
+		`try { Write-Output "OWN-RETURNED=$(@(Get-AccountSessions $env:USERNAME $me) -contains $own)" } catch { Write-Output "OWN-RETURNED=threw $($_.Exception.Message)" }`,
+		`try { Write-Output "NOBODY=$(@(Get-AccountSessions 'fleet-no-such-account' 'S-1-5-21-1-2-3-9999').Count)" } catch { Write-Output "NOBODY=threw $($_.Exception.Message)" }`,
+		"$all = @([FleetCustomSessionList]::Read())",
+		`Write-Output "OWN-LISTED=$($all -contains "$own|$env:USERDOMAIN|$env:USERNAME")"`,
+		`Write-Output "UNREADABLE=$(@($all | Where-Object { "$_".Split('|').Count -ne 3 }).Count)"`,
+		`Write-Output "OTHERS-OF-THIS-PC=$(@($all | Where-Object { $p = "$_".Split('|'); $p.Count -eq 3 -and [int]$p[0] -ne $own -and [int]$p[0] -ne 0 -and $p[1] -eq $env:COMPUTERNAME }).Count)"`,
+	}
+	require.NoError(t, os.WriteFile(script, []byte(strings.ReplaceAll(strings.Join(lines, "\n"), "\n", "\r\n")+"\r\n"), 0o600))
+	out, err := exec.Command(powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", customPSPath(t, script)).CombinedOutput() //nolint:gosec // test only
+	output := strings.ReplaceAll(string(out), "\r\n", "\n")
+	require.NoError(t, err, output)
+	if strings.Contains(output, "OWN-SESSION=0\n") {
+		t.Skip("run as a service: there is no signed-in session to look for")
+	}
+	assert.Contains(t, output, "OWN-LISTED=True\n", "Windows lists the session this test runs in as <computer or domain>|<user>")
+	assert.Contains(t, output, "OWN-RETURNED=False\n", "the script's own session is never one to sign out")
+	if strings.Contains(output, "UNREADABLE=0\n") && strings.Contains(output, "OTHERS-OF-THIS-PC=0\n") {
+		assert.Contains(t, output, "NOBODY=0\n", "an account that is not signed in")
+	}
+}
+
+// Which sessions are an account's is told by the account's SID, looked up for real (that
+// only reads): this test's own account stands in for the one whose password is changed.
+func TestCustomChangePasswordScriptTellsSessionsBySID(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("powershell.exe not found")
+	}
+	pick := regexp.MustCompile(`(?s)\nfunction Select-AccountSessions \{.*?\n\}\n`).FindString(customChangePasswordPS1)
+	require.Contains(t, pick, "Translate([Security.Principal.SecurityIdentifier])", "the function as the script has it")
+	require.NotContains(t, strings.ToLower(pick), "logoff")
+	require.NotContains(t, pick, "Add-Type")
+
+	dir := customPSWindowsTempDir(t, powershell)
+	script := filepath.Join(dir, "pick.ps1")
+	lines := []string{
+		"$ErrorActionPreference = 'Stop'",
+		strings.TrimSpace(pick),
+		"$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+		"$other = 'S-1-5-21-1-2-3-9999'",
+		"$pc = $env:COMPUTERNAME",
+		"$user = $env:USERNAME",
+		`Write-Output "LOCAL=$($env:USERDOMAIN -eq $pc)"`,
+		"function Show([string]$Label, [string[]]$Lines, [string]$Sid) {",
+		`    try { Write-Output "$Label=[$(@(Select-AccountSessions $Lines $Sid 5) -join ',')]" } catch { Write-Output "$Label=threw $($_.Exception.Message)" }`,
+		"}",
+		`Show 'MINE' @("7|$pc|$user", "9|$($pc.ToLower())|$($user.ToUpper())", "0|$pc|$user", "5|$pc|$user", "11|ELSEWHERE|$user") $me`,
+		`Show 'SOMEONE-ELSE' @("7|$pc|$user") $other`,
+		`Show 'NOBODY' @() $me`,
+		`Show 'OTHER-DOMAIN' @("11|ELSEWHERE|fleet-no-such-account", "12|ELSEWHERE|$user") $me`,
+		`Show 'OLD-NAME' @("7|$pc|$user", "8|$pc|fleet-no-such-account") $other`,
+		`Show 'OLD-NAME-AND-MINE' @("8|$pc|fleet-no-such-account", "7|$pc|$user") $me`,
+		`Show 'UNREADABLE' @("12|?") $me`,
+		`Show 'UNREADABLE-AND-MINE' @("12|?", "7|$pc|$user") $me`,
+	}
+	require.NoError(t, os.WriteFile(script, []byte(strings.ReplaceAll(strings.Join(lines, "\n"), "\n", "\r\n")+"\r\n"), 0o600))
+	out, err := exec.Command(powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", customPSPath(t, script)).CombinedOutput() //nolint:gosec // test only
+	output := strings.ReplaceAll(string(out), "\r\n", "\n")
+	require.NoError(t, err, output)
+	if !strings.Contains(output, "LOCAL=True\n") {
+		t.Skip("this test's own account is not a local account of this computer")
+	}
+	const wouldNotSay = "threw Windows would not say who is signed in to some of its sessions.\n"
+	assert.Contains(t, output, "MINE=[7,9]\n", "its sessions, however the name is spelt; not session 0, not the script's own (5), not another domain's")
+	assert.Contains(t, output, "SOMEONE-ELSE=[]\n", "a session of another local account")
+	assert.Contains(t, output, "NOBODY=[]\n")
+	assert.Contains(t, output, "OTHER-DOMAIN=[]\n", "sessions that are not local accounts are none of ours, whatever they are called")
+	assert.Contains(t, output, "OLD-NAME="+wouldNotSay, "a local name that is no account's any more may be this account's old name: not 'not signed in'")
+	assert.Contains(t, output, "OLD-NAME-AND-MINE=[7]\n")
+	assert.Contains(t, output, "UNREADABLE="+wouldNotSay)
+	assert.Contains(t, output, "UNREADABLE-AND-MINE=[7]\n")
+}
+
+// The script's own lock: on a test run the function that signs a session out refuses
+// before it has loaded anything of Windows. Belt and braces around it here: loading is
+// refused too, and the session number is one Windows does not have.
+func TestCustomChangePasswordScriptNeverSignsOutInATest(t *testing.T) {
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("powershell.exe not found")
+	}
+	stop := regexp.MustCompile(`(?s)\nfunction Stop-AccountSession \{.*?\n\}\n`).FindString(customChangePasswordPS1)
+	require.Contains(t, stop, "WTSLogoffSession", "the function as the script has it")
+	lock := strings.Index(stop, "if ($env:FLEET_CUSTOM_TEST_RUN) { throw")
+	require.Positive(t, lock)
+	assert.Less(t, lock, strings.Index(stop, "Add-Type"), "the lock comes before anything of Windows is loaded")
+	// The same lock is on the look at the sessions.
+	list := regexp.MustCompile(`(?s)\nfunction Get-AccountSessions \{.*?\n\}\n`).FindString(customChangePasswordPS1)
+	lock = strings.Index(list, "if ($env:FLEET_CUSTOM_TEST_RUN) { throw")
+	require.Positive(t, lock)
+	assert.Less(t, lock, strings.Index(list, "Add-Type"))
+
+	dir := customPSWindowsTempDir(t, powershell)
+	script := filepath.Join(dir, "lock.ps1")
+	lines := []string{
+		"$ErrorActionPreference = 'Stop'",
+		"$env:FLEET_CUSTOM_TEST_RUN = '1'",
+		"$SessionProvider = $null",
+		"function Add-Type { throw 'A test run does not load calls into Windows.' }",
+		strings.TrimSpace(stop),
+		`try { Stop-AccountSession 64999; Write-Output 'LOCK=none' } catch { Write-Output "LOCK=$($_.Exception.Message)" }`,
+	}
+	require.NoError(t, os.WriteFile(script, []byte(strings.ReplaceAll(strings.Join(lines, "\n"), "\n", "\r\n")+"\r\n"), 0o600))
+	out, err := exec.Command(powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", customPSPath(t, script)).CombinedOutput() //nolint:gosec // test only
+	output := strings.ReplaceAll(string(out), "\r\n", "\n")
+	require.NoError(t, err, output)
+	assert.Contains(t, output, "LOCK=This is a test run: nobody is signed out.\n")
 }
 
 // Windows PowerShell 5.1 reads a script file without a byte order mark in the system's
@@ -475,11 +709,11 @@ func TestCustomChangePasswordScriptInPowerShell(t *testing.T) {
 		}}
 	}
 	// change runs the script the way the server would, and returns what the server reads from it.
-	change := func(d *customPSAccounts, user string, force bool) (output string, code int, secret *customTempPasswordSecret, note, nonce string) {
+	run := func(d *customPSAccounts, user string, force, signOut bool) (output string, code int, secret *customTempPasswordSecret, note, nonce string) {
 		t.Helper()
 		nonces++
 		nonce = fmt.Sprintf("%032x", nonces)
-		script, err := customRenderChangePassword(user, force, nonce, "")
+		script, err := customRenderChangePassword(user, force, signOut, nonce, "")
 		require.NoError(t, err)
 		output, code = customRunPSWithState(t, powershell, customPSPasswordHarness, script, d)
 		cms, note := customParseTempPassword(output)
@@ -487,6 +721,13 @@ func TestCustomChangePasswordScriptInPowerShell(t *testing.T) {
 			secret, err = key.openTempPassword(cms)
 			require.NoError(t, err, output)
 		}
+		return output, code, secret, note, nonce
+	}
+	change := func(d *customPSAccounts, user string, force bool) (string, int, *customTempPasswordSecret, string, string) {
+		t.Helper()
+		output, code, secret, note, nonce := run(d, user, force, false)
+		assert.Empty(t, d.SessionCalls, "nobody asked for a sign-out: Windows' sessions are not even looked at")
+		assert.NotContains(t, output, "signout:")
 		return output, code, secret, note, nonce
 	}
 
@@ -630,11 +871,11 @@ func TestCustomChangePasswordScriptInPowerShell(t *testing.T) {
 	// typed runs the script the way the server and Fleet would for a typed password: the
 	// stored script names a secret variable, and Fleet puts the sealed password in its place
 	// when the device fetches it. seal lets a case send something else.
-	typed := func(d *customPSAccounts, user string, force bool, password string, seal func(nonce string) string) (string, int) {
+	typedRun := func(d *customPSAccounts, user string, force, signOut bool, password string, seal func(nonce string) string) (string, int) {
 		t.Helper()
 		nonces++
 		nonce := fmt.Sprintf("%032x", nonces)
-		script, err := customRenderChangePassword(user, force, nonce, "CUSTOM_PW_TEST")
+		script, err := customRenderChangePassword(user, force, signOut, nonce, "CUSTOM_PW_TEST")
 		require.NoError(t, err)
 		require.NotContains(t, script, password)
 		sealed, err := customSealForDevice(agentKey, nonce, []byte(password))
@@ -650,6 +891,12 @@ func TestCustomChangePasswordScriptInPowerShell(t *testing.T) {
 		output, code := customRunPSWithState(t, powershell, customPSPasswordHarness, delivered, d)
 		assert.NotContains(t, output, password, "a typed password is never printed")
 		assert.NotContains(t, output, customTempPasswordMarker, "and nothing is sent back")
+		return output, code
+	}
+	typed := func(d *customPSAccounts, user string, force bool, password string, seal func(nonce string) string) (string, int) {
+		t.Helper()
+		output, code := typedRun(d, user, force, false, password, seal)
+		assert.Empty(t, d.SessionCalls)
 		return output, code
 	}
 	const oddPassword = `Pa$$w'ord "x" ` + "`n $(whoami) ção €"
@@ -767,6 +1014,137 @@ func TestCustomChangePasswordScriptInPowerShell(t *testing.T) {
 		assert.Equal(t, 1, code, output)
 		assert.Contains(t, customScriptSummary(output, 1), "agent key could not be read")
 		assert.Equal(t, "old-maria", d.account("maria").Password)
+	})
+
+	// --- Signing the account out right after the change ---
+
+	// signedOut is what the server reads from the output about the sign-out.
+	signedOut := func(output string) string {
+		rest, _ := customParseRemarks(output)
+		return customParseSignOut(rest)
+	}
+	signedIn := func(d *customPSAccounts) *customPSAccounts {
+		d.Sessions = []customPSSession{{ID: 2, User: "maria"}, {ID: 3, User: "joao"}, {ID: 5, User: "maria"}}
+		return d
+	}
+
+	t.Run("signed in twice: both sessions are signed out, and nobody else's", func(t *testing.T) {
+		d := signedIn(newDevice())
+		output, code, secret, note, _ := run(d, "MARIA", true, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, d.account("maria").Password, secret.Password)
+		assert.Equal(t, []customPSSession{{ID: 3, User: "joao"}}, d.Sessions)
+		assert.Equal(t, []string{"list maria", "signout 2", "signout 5", "list maria"}, d.SessionCalls)
+		assert.Equal(t, customPasswordSignOutDone, signedOut(output))
+		assert.Equal(t, customPasswordRemarks["never_expires_off"], note)
+		assert.Equal(t, "password_changed: maria, a new one must be chosen at the next sign-in, signed out", customScriptSummary(output, 0))
+		// The password is set and on its way to Fleet before anyone is signed out.
+		assert.Less(t, strings.Index(output, "-----END CMS-----"), strings.Index(output, "signout:"))
+	})
+
+	t.Run("not signed in: nothing to sign out", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.Sessions = d.Sessions[1:2] // only joao
+		output, code, secret, _, _ := run(d, "maria", false, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, []string{"list maria"}, d.SessionCalls)
+		assert.Len(t, d.Sessions, 1)
+		assert.Equal(t, customPasswordSignOutNotSignedIn, signedOut(output))
+		assert.Equal(t, "password_changed: maria", customScriptSummary(output, 0))
+	})
+
+	t.Run("Windows will not say who is signed in: the password still reaches Fleet", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.FailSessionList = true
+		output, code, secret, _, _ := run(d, "maria", true, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, d.account("maria").Password, secret.Password)
+		assert.Len(t, d.Sessions, 3, "nobody was signed out")
+		assert.Equal(t, customPasswordSignOutFailed, signedOut(output), "'could not look' is never 'not signed in'")
+		assert.Contains(t, output, "warning: could not sign 'maria' out: Access is denied.")
+		assert.Equal(t, "password_changed: maria, a new one must be chosen at the next sign-in", customScriptSummary(output, 0))
+	})
+
+	t.Run("Windows refuses the sign-out: the password still reaches Fleet", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.FailSignOut = true
+		output, code, secret, _, _ := run(d, "maria", false, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, d.account("maria").Password, secret.Password)
+		assert.Len(t, d.Sessions, 3)
+		assert.Equal(t, customPasswordSignOutFailed, signedOut(output))
+		assert.Contains(t, output, "warning: could not sign 'maria' out: Windows refused to sign session 2 out.")
+	})
+
+	t.Run("Windows takes its time: asked, not finished", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.SessionsStay = true
+		output, code, secret, _, _ := run(d, "maria", false, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, customPasswordSignOutStarted, signedOut(output))
+		assert.Equal(t, []string{"list maria", "signout 2", "signout 5", "list maria", "list maria"}, d.SessionCalls,
+			"looked again for as long as it waits (two seconds here)")
+		assert.Equal(t, "password_changed: maria", customScriptSummary(output, 0), "not called signed out before it is")
+	})
+
+	t.Run("asked, and then Windows will not say: asked, not finished", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.FailSecondLook = true
+		output, code, secret, _, _ := run(d, "maria", false, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, customPasswordSignOutStarted, signedOut(output))
+		assert.Equal(t, []string{"list maria", "signout 2", "signout 5", "list maria"}, d.SessionCalls)
+	})
+
+	t.Run("the password was not changed: nobody is signed out", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.RejectFirst = 10
+		output, code, secret, _, _ := run(d, "maria", true, true)
+		assert.Equal(t, 1, code, output)
+		assert.Nil(t, secret)
+		assert.Empty(t, d.SessionCalls)
+		assert.Len(t, d.Sessions, 3)
+		assert.NotContains(t, output, "signout:")
+
+		d = signedIn(newDevice())
+		output, code, _, _, _ = run(d, "nobody", true, true)
+		assert.Equal(t, 1, code, output)
+		assert.Empty(t, d.SessionCalls)
+	})
+
+	t.Run("typed password, and signed out", func(t *testing.T) {
+		d := signedIn(newDevice())
+		output, code := typedRun(d, "maria", true, true, oddPassword, nil)
+		require.Equal(t, 0, code, output)
+		assert.Contains(t, output, customTypedPasswordMarker)
+		assert.Equal(t, oddPassword, d.account("maria").Password)
+		assert.Equal(t, []customPSSession{{ID: 3, User: "joao"}}, d.Sessions)
+		assert.Equal(t, customPasswordSignOutDone, signedOut(output))
+		assert.Equal(t, "password_changed: maria, a new one must be chosen at the next sign-in, signed out", customScriptSummary(output, 0))
+
+		// A typed password that did not open: nothing changed, nobody signed out.
+		d = signedIn(newDevice())
+		output, code = typedRun(d, "maria", true, true, "Summer-2026", func(string) string { return "AAAA" })
+		assert.Equal(t, 1, code, output)
+		assert.Empty(t, d.SessionCalls)
+		assert.Len(t, d.Sessions, 3)
+	})
+
+	t.Run("without the stand-in the script's own lock holds: a test never signs anyone out", func(t *testing.T) {
+		d := signedIn(newDevice())
+		d.NoSessionStandIn = true
+		output, code, secret, _, _ := run(d, "maria", false, true)
+		require.Equal(t, 0, code, output)
+		require.NotNil(t, secret, output)
+		assert.Equal(t, customPasswordSignOutFailed, signedOut(output))
+		assert.Contains(t, output, "This is a test run: nobody is signed out.")
+		assert.Empty(t, d.SessionCalls)
 	})
 
 	t.Run("run by hand, without what Fleet puts above it", func(t *testing.T) {

@@ -26,9 +26,11 @@ export interface ICustomErase {
   can_withdraw?: boolean;
   /**
    * For an accepted erase, once it can be told: "returned" (the device enrolled again
-   * afterwards) or "still_there" (it went on reporting to Fleet: it was not erased).
+   * afterwards), "still_there" (the same agent went on reporting to Fleet: it was not
+   * erased, or it was put back as it was) or "dismissed" (still there, and an admin
+   * settled it).
    */
-  outcome?: "returned" | "still_there" | "";
+  outcome?: "returned" | "still_there" | "dismissed" | "";
   requested_by: string;
   requested_at: string;
   accepted_at?: string;
@@ -63,4 +65,8 @@ export default {
 
   cancel: (hostId: number): Promise<ICustomEraseOverview> =>
     sendRequest("POST", `${path(hostId)}/cancel`),
+
+  /** Settles an erase that did not go through, without asking for another. */
+  dismiss: (hostId: number): Promise<ICustomEraseOverview> =>
+    sendRequest("POST", `${path(hostId)}/dismiss`),
 };

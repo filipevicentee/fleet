@@ -314,6 +314,8 @@ such as Guest are left out) and whether the user must choose a new password at t
 sign-in (a tick box, on by default). The password field below the account is optional:
 left empty, the device gives the account a new, random password, which IT then reads in
 the dialog; filled in, the device sets exactly what IT typed (see "A typed password" below).
+A second tick box, off by default, has the device sign the account out right after the
+change (see "Signing the account out" below).
 
 The password is a secret, and Fleet stores the text and output of every script, so:
 
@@ -381,10 +383,51 @@ What the script does on the device, in order: looks the account up by exact name
 accounts only), encrypts the new password (or opens the typed one), sets it
 (`Set-LocalUser`; for a random password up to three if Windows refuses one), then, if
 asked, sets "must change at next sign-in"
-through the account's directory entry. Windows ignores that for an account whose password
+through the account's directory entry (and last of all, if asked, signs the account out). Windows ignores that for an account whose password
 never expires (which is how Windows setup creates accounts), so in that case the script
 switches "Password never expires" off and says so in a remark that the dialog shows. From
 then on the device's own password age rule applies to that account.
+
+**Signing the account out** ("Sign the account out right after the change", off by
+default, never remembered from one change to the next): so that IT does not have to wait
+for the person to sign out before the new password is needed. Windows closes that
+session; what was open and not saved in it is lost, and the dialog says so.
+
+- It is the last thing the script does, and only after the password is set and everything
+  Fleet needs is printed. Whatever goes wrong there, the change stands, the password
+  reaches Fleet and the run ends with exit code 0. A change that failed signs nobody out.
+- The script is told by a line the server puts above it (`$SignOut = $true`); a script
+  with nothing above it signs nobody out.
+- Who is signed in comes from Windows' session manager (`WTSEnumerateSessionsW` and
+  `WTSQuerySessionInformationW`, compiled on the device with `Add-Type`; that part only
+  reads). A session is the account's when it belongs to a local account of this computer
+  (`<computer name>\<name>`) whose SID is the account's (`Select-AccountSessions`): by
+  SID, not by name, because a session keeps the name its account had when it signed in.
+  All of the account's sessions are signed out, also one left behind by "switch user" or
+  Remote Desktop. Never session 0 (the services' own) and never the session the script
+  itself runs in. Sessions of other accounts, and of accounts that are not local, are not
+  touched.
+- "Could not tell" is never taken for "not signed in": a session Windows will not name,
+  or a local name that is no account's any more (it may be this account's old name),
+  ends in "could not be signed out" unless a session of the account was found.
+- Signing out is `WTSLogoffSession` without waiting; the script then looks again once a
+  second for up to 20 seconds (`$SignOutWaitSeconds`) to be able to say that it is done.
+- The device says what came of it in one keyword, `signout: done | not_signed_in |
+  started | failed`, and only when it was asked for does the server read it
+  (`customParseSignOut`; anything else, or nothing, is `unknown`). It is kept in
+  `sign_out_result`. The words are the server's: "signed out" and "was not signed in"
+  go into the dialog's sentence and the "Password changed" record; `started` (Windows
+  was told and had not finished), `failed` and `unknown` become a remark in the yellow
+  box (`customPasswordSignOutRemarks`), with what to do: sign the account out on the
+  device, or restart it.
+- Tests never sign anyone out (it would be the person running them): the two functions
+  that touch sessions are replaced by a stand-in (`$SessionProvider`), on a test run the
+  real ones refuse before loading anything of Windows (`$env:FLEET_CUSTOM_TEST_RUN`), and
+  the test harness refuses to load calls into Windows at all. Run for real, read-only: the
+  session list and the SID matching, with the test's own account
+  (`TestCustomChangePasswordScriptReadsSessions`, `...TellsSessionsBySID`).
+- NOT verified, and only verifiable on a real PC with someone signed in: the sign-out
+  itself as SYSTEM, and the session list as SYSTEM sees it.
 
 One change at a time per device (a MySQL named lock per device around "is one under way?"
 and "queue one"; a result that has arrived but is not dealt with yet still counts as under
@@ -410,7 +453,7 @@ Our files:
 
 - `server/service/custom_passwords.go` — endpoints, sealing a typed password, what is read from the script's result, expiry and clean-up (`attachCustomPasswordRoutes`, the tables, the added columns and the loop step `customPasswordsSweep` are called from `custom.go`; the result handler `customPasswordsOnScriptResult` from `customScriptRunHandle`)
 - `server/service/custom_scripts/change-password.ps1` — the device script
-- `server/service/custom_passwords_test.go` — accounts, script text, output parsing, statuses, and the script itself in real Windows PowerShell against pretend accounts (skipped where there is no `powershell.exe`)
+- `server/service/custom_passwords_test.go` — accounts, script text, output parsing, statuses, and the script itself in real Windows PowerShell against pretend accounts and pretend sessions (skipped where there is no `powershell.exe`)
 - `server/service/custom_passwords_mysql_test.go` — the whole flow against a real database
 - `frontend/custom/ChangePassword/` — dialog, API client, styles, Jest tests
 
@@ -418,12 +461,12 @@ No hook of its own: the dropdown entry and the dialog use the hooks of `hostacti
 (`addHostQuickActions`, `withHostQuickActions`, `<HostQuickActions>`), in
 `frontend/custom/HostActions/HostQuickActions.tsx`.
 
-Custom tables: `custom_password_changes (id, host_id, username, force_change, nonce UNIQUE, user_id, user_email, requested_at, cms BLOB NULL, note, stored_at, expires_at, removed_at, views, last_viewed_at, last_viewed_by, notified_at, typed, secret_id)` (`typed` and `secret_id`, the Fleet secret variable of a typed password while its run lasts, were added after the table first went out: `customCoreEnsureColumns` in `custom.go` adds columns an existing table lacks, since `CREATE TABLE IF NOT EXISTS` does not) and `custom_password_views (id, change_id, host_id, username, user_id, user_email, viewed_at)`. A request's script run is found in `custom_script_runs` by the one-time value they share.
+Custom tables: `custom_password_changes (id, host_id, username, force_change, nonce UNIQUE, user_id, user_email, requested_at, cms BLOB NULL, note, stored_at, expires_at, removed_at, views, last_viewed_at, last_viewed_by, notified_at, typed, secret_id, sign_out, sign_out_result)` (`typed` and `secret_id`, the Fleet secret variable of a typed password while its run lasts, and later `sign_out` and `sign_out_result`, were added after the table first went out: `customCoreEnsureColumns` in `custom.go` adds columns an existing table lacks, since `CREATE TABLE IF NOT EXISTS` does not) and `custom_password_views (id, change_id, host_id, username, user_id, user_email, viewed_at)`. A request's script run is found in `custom_script_runs` by the one-time value they share.
 
 Custom endpoints (host write AND script-run rights: admins and maintainers):
 
-- `GET /api/latest/fleet/custom/hosts/{id}/password` → `{host_id, supported, configured, accounts[], latest, keep_hours}`; `latest.status` is `pending`, `ready` (a password the device made can be read), `done` (a typed password was set), `expired`, `failed` or `canceled`; `latest.typed` says which kind
-- `POST /api/latest/fleet/custom/hosts/{id}/password` `{username, force_change, password}` → queues the change (409 while one is on its way); `password` is optional, empty means "the device makes one"
+- `GET /api/latest/fleet/custom/hosts/{id}/password` → `{host_id, supported, configured, accounts[], latest, keep_hours}`; `latest.status` is `pending`, `ready` (a password the device made can be read), `done` (a typed password was set), `expired`, `failed` or `canceled`; `latest.typed` says which kind; `latest.sign_out` whether the account was to be signed out, and `latest.sign_out_result` what came of it (`done`, `not_signed_in`, `started`, `failed`, `unknown`; empty until the device has answered)
+- `POST /api/latest/fleet/custom/hosts/{id}/password` `{username, force_change, password, sign_out}` → queues the change (409 while one is on its way); `password` is optional, empty means "the device makes one"; `sign_out` is optional, left out means no
 - `POST /api/latest/fleet/custom/hosts/{id}/password/reveal` `{change_id}` → `{username, password}`; recorded first
 
 ## Feature: erase ("Erase device" in the host's Actions dropdown)
@@ -440,14 +483,29 @@ MDM was removed, and can say why a device cannot be erased. On the device the sc
 
 1. checks that Windows can erase it: the Windows Recovery Environment must be on (it is
    what does the erasing; `reagentc /enable` is tried if it is off), no other built-in
-   drive may be locked by BitLocker or unreadable, and Windows must offer its remote wipe
-   to a local program (the MDM bridge class `MDM_RemoteWipe`). If something is in the way,
-   nothing is changed and the reason is the script's result;
+   drive may be locked by BitLocker or unreadable, the system drive must have 10 GB free
+   (`$MinFreeGB`; Windows puts its new copy together there while the old one is still
+   there; when Windows will not say how much is free, that is not a reason to refuse), and
+   Windows must offer its remote wipe to a local program (the MDM bridge class
+   `MDM_RemoteWipe`). If something is in the way, nothing is changed and the reason is the
+   script's result;
 2. registers a one-time scheduled task (SYSTEM, also on battery, "as soon as possible" if
-   the device is off at that minute) that calls Windows' own remote wipe in protected mode
-   (`doWipeProtectedMethod`: it goes on if the device is switched off half-way; Microsoft
-   warns that on some devices it can leave Windows unable to start) one minute later, and
-   reports "accepted". The minute is there so that the agent can still report.
+   the device is off at that minute) that calls Windows' own remote wipe, the ORDINARY
+   kind (`doWipeMethod`), one minute later, and reports "accepted". The minute is there so
+   that the agent can still report.
+
+**Never the protected wipe** (`doWipeProtectedMethod`), which the first version used. It
+has no way back when Windows cannot finish, and on PCs that have the manufacturer's own
+recovery partitions after Windows' (HP Sure Recover: `SR_AED`, `SR_IMAGE`; our ProBook 440
+G11s have them) it left the device unable to start: PC-1 on 2026-12-03, reproduced in a
+Hyper-V VM on 2026-12-04, where the ordinary wipe on the same layout went through and left
+every partition intact (notes in `CLAUDE.md`; test tool `custom/tools/vm-wipe-test.ps1`).
+A test asserts that the task's command names `doWipeMethod` and nothing "Protected".
+
+**Deliberately not checked** (the user's decision, 2026-12-04): battery, a pending restart,
+pending updates. An erase is asked for when it no longer matters what is on the device; if
+it fails half-way, Windows is installed from a USB stick. Low free space is the one
+refusal of that kind that stayed.
 
 The wipe removes the agent too, so nothing ever reports that it finished. The host record
 is kept (do not delete the host): when the device is set up again and the agent installed,
@@ -565,12 +623,29 @@ What Fleet says about an erase must be certain. Rules, all in `custom_erase.go`:
   device is not handed out (the request's own execution is the only one); on any other
   device it is no request of ours, Fleet hands it out, and it refuses to run there.
 - **"Not erased" needs two sightings.** `customErasesSweep` (once a minute): the device
-  enrolled again after accepting (`hosts.last_enrolled_at`): "returned". It is seen a
-  quarter of an hour after accepting (`seen_again_at`) AND goes on being seen twenty
-  minutes after that: it was not erased, which raises "Erase did not happen". One
-  sighting is not enough (a device that slept through the minute wakes, reports, and only
-  then erases itself), and a later fresh enrolment turns "not erased" into "returned".
-  The time of acceptance is the time Fleet got the answer (`host_script_results.updated_at`).
+  enrolled again after accepting (`hosts.last_enrolled_at`, which Fleet sets when osquery
+  enrolls): "returned". It is seen a quarter of an hour after accepting (`seen_again_at`)
+  AND goes on being seen twenty minutes after that: "still there", which raises "Erase did
+  not happen". One sighting is not enough (a device that slept through the minute wakes,
+  reports, and only then erases itself), and a later fresh enrolment turns "still there"
+  into "returned". The time of acceptance is the time Fleet got the answer
+  (`host_script_results.updated_at`).
+- **"Returned" is known the moment the device enrolls.** The status endpoint works it out
+  when asked (`customLatestErase` reads `hosts.last_enrolled_at`), so the marker next to
+  the host's name is gone at once; the sweep only writes it down. Both go by the same
+  rule, so they cannot disagree. Tested with Fleet's own enrolment (`EnrollOrbit`, then
+  `EnrollOsquery`, on the same hardware UUID), not with a moved date
+  (`TestCustomEraseAfterwardsMySQL`).
+- **"Still there" says what Fleet saw, not why.** The same agent enrolment reporting on is
+  what a device that was not erased looks like, and equally one that was put back as it
+  was: a backup image, a virtual machine's checkpoint (the lab VM on 2026-12-04, which is
+  how this was found). Fleet cannot tell the two apart, and the texts say so.
+- **Dismiss.** For "still there" only, a global admin can settle it without erasing again
+  (`POST .../erase/dismiss`): outcome `dismissed`, the marker goes, the open "Erase did
+  not happen" entry is closed in that admin's name, and a record "Erase dismissed" is
+  left. Nothing is done on the device. Not offered while an erase may still be under way
+  (pending, picked up, accepted without a verdict, unclear). A fresh enrolment afterwards
+  still counts as "returned".
 - **One request at a time per device** (MySQL named lock `custom_erase_<host id>`, as for
   passwords), and the request is on record before the script is queued.
 
@@ -580,7 +655,7 @@ connects); if the script called off an older request's task on the way, the entr
 Asking again settles the open entry of an earlier erase that certainly did not go through;
 what happens to the new request is told afresh. The marker next to the host's name: "Erase
 pending" (click to withdraw), "Erase picked up", "Erase accepted", "Erase did not go
-through", "Erase not confirmed".
+through" (click to erase again or dismiss), "Erase not confirmed".
 
 "Admins only" is about who gets the button, not a wall around the device: in stock Fleet a
 maintainer can run any script on a device (so could write one that erases it) and can
@@ -608,7 +683,7 @@ Our files:
 
 - `server/service/custom_erase.go` — endpoints, the fetch record, what is read from the script's result, fresh enrolments, the sweep (`attachCustomEraseRoutes`, the table and the loop step `customErasesSweep` are called from `custom.go`; `customEraseOnScriptResult` from `customScriptRunHandle`; `customEraseOnScriptFetch` from `customOnScriptFetch`; `customErasesOnEnroll` from `customGroupsOnEnroll`)
 - `server/service/custom_scripts/erase-device.ps1` — the device script
-- `server/service/custom_erase_test.go`, `custom_erase_mysql_test.go` — statuses, the script in PowerShell, the whole flow against a real database (`TestCustomEraseMySQL`), everything that must never happen behind one's back (`TestCustomEraseNeverBehindOnesBackMySQL`), what holds when something was cut off or missed (`TestCustomEraseCutOffMySQL`), what each kind of answer leads to (`TestCustomEraseAnswersMySQL`), the BitLocker key after an erase
+- `server/service/custom_erase_test.go`, `custom_erase_mysql_test.go` — statuses, the script in PowerShell, the whole flow against a real database (`TestCustomEraseMySQL`), everything that must never happen behind one's back (`TestCustomEraseNeverBehindOnesBackMySQL`), what holds when something was cut off or missed (`TestCustomEraseCutOffMySQL`), what each kind of answer leads to (`TestCustomEraseAnswersMySQL`), what is said of a device afterwards and Dismiss (`TestCustomEraseAfterwardsMySQL`), the BitLocker key after an erase
 - `frontend/custom/EraseDevice/` — dialog, the marker next to the host's name, the note for the key card, API client, styles, Jest tests
 
 One hook, shared and listed under Core: `customOnScriptFetch` in `orbit.go` (`GetHostScript`),
@@ -617,15 +692,21 @@ dialog and the marker use the hooks of `hostactions`, whose first hook line now 
 `isGlobalAdmin` (see there). The note under a BitLocker key is in our own
 `RecoveryKeyCard.tsx`.
 
+One of the script's read-only functions more is run for real in the tests:
+`Get-SystemDriveFreeBytes` against the test machine's own system drive, and against a
+drive letter with nothing behind it, which must give "not known" and not zero
+(`TestCustomEraseScriptReadsFreeSpace`).
+
 Custom table: `custom_erases (id, host_id, host_name, nonce UNIQUE, agent_key_sha256, user_id, user_email, requested_at, canceled_at, canceled_by, fetched_at, accepted_at, refused_at, told_at, seen_again_at, outcome, outcome_at)`. A request's script run is found in `custom_script_runs` by the one-time value they share.
 
-Notification types: `erase_requested`, `erase_started`, `erase_unconfirmed` (records); `erase_failed`, `erase_not_stopped`, `erase_unclear` (need attention).
+Notification types: `erase_requested`, `erase_started`, `erase_unconfirmed`, `erase_dismissed` (records); `erase_failed`, `erase_not_stopped`, `erase_unclear` (need attention).
 
 Custom endpoints:
 
-- `GET /api/latest/fleet/custom/hosts/{id}/erase` → `{host_id, supported, can_erase, name, serial, latest}`; `latest.status` is `pending`, `accepted`, `failed`, `canceled` or `unclear`, with `picked_up_at`, `can_withdraw` and the server's own words in `detail`; `latest.outcome` is `returned` or `still_there` once it can be told (whoever may see the host)
+- `GET /api/latest/fleet/custom/hosts/{id}/erase` → `{host_id, supported, can_erase, name, serial, latest}`; `latest.status` is `pending`, `accepted`, `failed`, `canceled` or `unclear`, with `picked_up_at`, `can_withdraw` and the server's own words in `detail`; `latest.outcome` is `returned`, `still_there` or `dismissed` once it can be told (whoever may see the host)
 - `POST /api/latest/fleet/custom/hosts/{id}/erase` `{confirm}` → queues the erase; `confirm` must be the device's name (global admins; 409 while one is on its way)
 - `POST /api/latest/fleet/custom/hosts/{id}/erase/cancel` → withdraws an erase the device has not picked up; 409 "Too late" once it has (global admins)
+- `POST /api/latest/fleet/custom/hosts/{id}/erase/dismiss` → settles an accepted erase that is "still there" without asking for another; 409 in any other state (global admins)
 
 ## Feature: hostactions (Restart and Shut down in the host's Actions dropdown)
 

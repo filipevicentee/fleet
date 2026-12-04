@@ -7,6 +7,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -581,14 +582,161 @@ func TestCustomTypedPasswordsMySQL(t *testing.T) {
 
 	// --- A server that got these tables before typed passwords existed ---
 
-	c.exec(`ALTER TABLE custom_password_changes DROP COLUMN typed, DROP COLUMN secret_id`)
+	c.exec(`ALTER TABLE custom_password_changes DROP COLUMN typed, DROP COLUMN secret_id, DROP COLUMN sign_out, DROP COLUMN sign_out_result`)
 	columns := func() int {
 		return c.count(`SELECT COUNT(*) FROM information_schema.columns
-WHERE table_schema = DATABASE() AND table_name = 'custom_password_changes' AND column_name IN ('typed', 'secret_id')`)
+WHERE table_schema = DATABASE() AND table_name = 'custom_password_changes' AND column_name IN ('typed', 'secret_id', 'sign_out', 'sign_out_result')`)
 	}
 	require.Zero(t, columns())
 	require.NoError(t, customCoreEnsureTables(c.ctx))
-	assert.Equal(t, 2, columns())
+	assert.Equal(t, 4, columns())
 	require.NoError(t, customCoreEnsureTables(c.ctx), "and again is a no-op")
 	assert.Equal(t, customPasswordPending, status(pc).Latest.Status, "the requests that were there are read as before")
+}
+
+// Signing the account out right after the change: IT asks for it, the device does it, and
+// what IT is told about it is what the device said, in the server's words.
+func TestCustomPasswordSignOutMySQL(t *testing.T) {
+	c := newCustomCoreTest(t)
+	admin := c.as(c.admin)
+
+	status := func(h *fleet.Host) *customPasswordChange {
+		resp, err := customGetPasswordStatusEndpoint(admin, &customPasswordRequest{ID: h.ID}, nil)
+		require.NoError(t, err)
+		require.NoError(t, resp.(customPasswordStatusResponse).Err)
+		require.NotNil(t, resp.(customPasswordStatusResponse).Latest)
+		return resp.(customPasswordStatusResponse).Latest
+	}
+	change := func(h *fleet.Host, username, password string, signOut bool) *customPasswordChange {
+		resp, err := customChangePasswordEndpoint(admin,
+			&customChangePasswordRequest{ID: h.ID, Username: username, Password: password, SignOut: signOut}, nil)
+		require.NoError(t, err)
+		require.NoError(t, resp.(customPasswordStatusResponse).Err)
+		require.NotNil(t, resp.(customPasswordStatusResponse).Latest)
+		return resp.(customPasswordStatusResponse).Latest
+	}
+	// answer plays the device: the password it made, and what it says about the sign-out.
+	var lastOutput string
+	answer := func(h *fleet.Host, password string, exitCode int, said ...string) {
+		t.Helper()
+		run := c.onePending(h)
+		lastOutput = customTestTempPasswordOutput(t, c.key, password, customTestNonce(t, run.ScriptContents))
+		for _, line := range said {
+			lastOutput += line + "\r\n"
+		}
+		c.report(h, run.ExecutionID, lastOutput, exitCode)
+	}
+	newest := func() string { return c.notifications(customNotifyPasswordChanged, false)[0] }
+	const mustChange = "pc-1||Account maria · a new password must be chosen at the next sign-in"
+
+	pc := c.newHost("pc-1", "windows", true)
+	c.exec(`INSERT INTO host_users (host_id, uid, username, groupname, user_type, shell) VALUES (?, 1001, 'maria', '', 'local', '')`, pc.ID)
+
+	// --- Not asked for: the script is told not to, and nothing is said about it ---
+
+	st := change(pc, "maria", "", false)
+	assert.False(t, st.SignOut)
+	assert.Contains(t, c.onePending(pc).ScriptContents, "$ForceChange = $true\n$SignOut = $false\n")
+	// Whatever a device says about a sign-out nobody asked for is not taken up.
+	answer(pc, "Abcd-2345-wxyz", 0, "signout: done")
+	st = status(pc)
+	assert.Equal(t, customPasswordReady, st.Status)
+	assert.False(t, st.SignOut)
+	assert.Empty(t, st.SignOutResult)
+	assert.Empty(t, st.Note)
+	assert.Equal(t, mustChange, newest())
+
+	// --- Asked for: every answer a device can give ---
+
+	for i, tc := range []struct {
+		said   []string
+		exit   int
+		result string
+		note   string
+		detail string
+	}{
+		{[]string{"signout: done"}, 0, customPasswordSignOutDone, "", mustChange + " · signed out of the device"},
+		{[]string{"signout: not_signed_in"}, 0, customPasswordSignOutNotSignedIn, "", mustChange + " · was not signed in"},
+		{
+			[]string{"signout: started"}, 0, customPasswordSignOutStarted, customPasswordSignOutRemarks[customPasswordSignOutStarted],
+			mustChange + " · " + customPasswordSignOutRemarks[customPasswordSignOutStarted],
+		},
+		{
+			[]string{"warning: could not sign 'maria' out: <b>Access is denied.</b>", "signout: failed"}, 0, customPasswordSignOutFailed,
+			customPasswordSignOutRemarks[customPasswordSignOutFailed], mustChange + " · " + customPasswordSignOutRemarks[customPasswordSignOutFailed],
+		},
+		{
+			// An agent that has an older copy of the script, or anything else: nothing said.
+			nil, 0, customPasswordSignOutUnknown, customPasswordSignOutRemarks[customPasswordSignOutUnknown],
+			mustChange + " · " + customPasswordSignOutRemarks[customPasswordSignOutUnknown],
+		},
+		{
+			[]string{"signout: whatever a device makes up"}, 0, customPasswordSignOutUnknown, customPasswordSignOutRemarks[customPasswordSignOutUnknown],
+			mustChange + " · " + customPasswordSignOutRemarks[customPasswordSignOutUnknown],
+		},
+		{
+			// The script broke off after the password was set and before it got to the sign-out.
+			[]string{"ERROR: something broke"}, 1, customPasswordSignOutUnknown,
+			customPasswordRemarkScriptError + " " + customPasswordSignOutRemarks[customPasswordSignOutUnknown],
+			mustChange + " · " + customPasswordRemarkScriptError + " " + customPasswordSignOutRemarks[customPasswordSignOutUnknown],
+		},
+	} {
+		st = change(pc, "maria", "", true)
+		assert.True(t, st.SignOut, "%d", i)
+		assert.Empty(t, st.SignOutResult, "nothing is known before the device answers")
+		assert.Equal(t, customPasswordPending, st.Status)
+		assert.Contains(t, c.onePending(pc).ScriptContents, "$ForceChange = $true\n$SignOut = $true\n")
+		password := fmt.Sprintf("Sign-out%d-pass", i)
+		answer(pc, password, tc.exit, tc.said...)
+		st = status(pc)
+		assert.Equal(t, customPasswordReady, st.Status, "%d: the password is there whatever became of the sign-out", i)
+		assert.True(t, st.SignOut, "%d", i)
+		assert.Equal(t, tc.result, st.SignOutResult, "%d", i)
+		assert.Equal(t, tc.note, st.Note, "%d: the server's words, never the device's", i)
+		assert.Equal(t, tc.detail, newest(), "%d", i)
+		resp, err := customRevealPasswordEndpoint(admin, &customRevealPasswordRequest{ID: pc.ID, ChangeID: st.ID}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, password, resp.(customRevealPasswordResponse).Password, "%d", i)
+	}
+	assert.Zero(t, c.openCount(), "records, nothing that needs attention")
+
+	// The same result looked at again (the catch-up after a restart): nothing changes, and
+	// a notification that could not be written the first time says the same as it would have.
+	st = change(pc, "maria", "", true)
+	answer(pc, "Once-more-pass1", 0, "signout: done")
+	var runID uint64
+	require.NoError(t, c.db.GetContext(c.ctx, &runID, `SELECT MAX(id) FROM custom_script_runs WHERE host_id = ?`, pc.ID))
+	again, err := customScriptRunByID(c.ctx, runID)
+	require.NoError(t, err)
+	before := len(c.notifications(customNotifyPasswordChanged, false))
+	require.NoError(t, customScriptRunHandle(c.ctx, again, lastOutput))
+	assert.Equal(t, customPasswordSignOutDone, status(pc).SignOutResult)
+	assert.Len(t, c.notifications(customNotifyPasswordChanged, false), before)
+	c.exec(`UPDATE custom_password_changes SET notified_at = NULL WHERE id = ?`, st.ID)
+	c.exec(`DELETE FROM custom_notifications WHERE type = ?`, customNotifyPasswordChanged)
+	require.NoError(t, customScriptRunHandle(c.ctx, again, lastOutput))
+	assert.Equal(t, []string{mustChange + " · signed out of the device"}, c.notifications(customNotifyPasswordChanged, false))
+
+	// --- A typed password, and signed out ---
+
+	st = change(pc, "maria", "Summer-2026", true)
+	assert.True(t, st.Typed)
+	assert.True(t, st.SignOut)
+	typedRun := c.onePending(pc)
+	assert.Regexp(t, `\$SignOut = \$true\n\$TypedSealed = '\$FLEET_SECRET_`, typedRun.ScriptContents)
+	c.report(pc, typedRun.ExecutionID, customTypedPasswordMarker+"\r\nsignout: done\r\npassword_changed: maria, a new one must be chosen at the next sign-in, signed out\r\n", 0)
+	st = status(pc)
+	assert.Equal(t, customPasswordDone, st.Status)
+	assert.Equal(t, customPasswordSignOutDone, st.SignOutResult)
+	assert.Empty(t, st.Note)
+	assert.Equal(t, "pc-1||Account maria · typed in Fleet · a new password must be chosen at the next sign-in · signed out of the device", newest())
+
+	// A typed password the device refused: nothing was changed, so nothing about a sign-out.
+	st = change(pc, "maria", "Summer-2026", true)
+	refused := c.onePending(pc)
+	c.report(pc, refused.ExecutionID, "ERROR: Windows did not accept the password typed in Fleet for 'maria': too short\r\n", 1)
+	st = status(pc)
+	assert.Equal(t, customPasswordFailed, st.Status)
+	assert.True(t, st.SignOut)
+	assert.Empty(t, st.SignOutResult)
 }

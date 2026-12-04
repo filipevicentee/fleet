@@ -90,6 +90,9 @@ func customGroupsLoop(ctx context.Context, db *sqlx.DB, tablesReady bool, logger
 			return
 		case <-ticker.C:
 		}
+		if ctx.Err() != nil {
+			return // stopped in the same moment the minute was up
+		}
 		if !tablesReady {
 			if err := customGroupsEnsureTables(ctx, db); err != nil {
 				logger.ErrorContext(ctx, "custom groups: create tables", "err", err)

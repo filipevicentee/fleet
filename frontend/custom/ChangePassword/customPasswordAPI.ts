@@ -9,6 +9,13 @@ export type CustomPasswordStatus =
   | "failed"
   | "canceled";
 
+export type CustomPasswordSignOutResult =
+  | "done"
+  | "not_signed_in"
+  | "started"
+  | "failed"
+  | "unknown";
+
 /** One request to change an account's password on a device. */
 export interface ICustomPasswordChange {
   id: number;
@@ -17,6 +24,14 @@ export interface ICustomPasswordChange {
   force_change: boolean;
   /** IT typed the password; else the device made it. */
   typed: boolean;
+  /** The account was to be signed out of the device right after the change. */
+  sign_out: boolean;
+  /**
+   * What came of that, once the device has answered. done: signed out. not_signed_in:
+   * there was nothing to sign out. started, failed, unknown: also put into words in
+   * `note`.
+   */
+  sign_out_result?: CustomPasswordSignOutResult;
   /**
    * pending: on its way to the device. ready: the password the device made can be
    * read. done: the typed password was set (nothing to read). expired: it could be
@@ -61,17 +76,22 @@ export default {
   status: (hostId: number): Promise<ICustomPasswordOverview> =>
     sendRequest("GET", path(hostId)),
 
-  /** With no password, the device makes a random one. */
+  /**
+   * With no password, the device makes a random one. signOut: the account is signed
+   * out of the device right after the change.
+   */
   change: (
     hostId: number,
     username: string,
     forceChange: boolean,
-    password?: string
+    password?: string,
+    signOut?: boolean
   ): Promise<ICustomPasswordOverview> =>
     sendRequest("POST", path(hostId), {
       username,
       force_change: forceChange,
       ...(password ? { password } : {}),
+      ...(signOut ? { sign_out: true } : {}),
     }),
 
   /** Recorded on the server each time. */

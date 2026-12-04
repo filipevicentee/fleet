@@ -23,6 +23,11 @@ package service
 // "The user must choose a new password at the next sign-in" is a tick box in the dialog,
 // on by default. Without it the password IT read stays the account's password.
 //
+// "Sign the account out right after the change" is a second tick box, off by default: the
+// device signs the account's sessions out once the password is set, so that the new
+// password is needed at once (what the user had open is lost). The device says what came
+// of it in a keyword of its own (customPasswordSignOut...).
+//
 // IT can also type the password (say, sitting next to the user). That one travels the
 // other way, from Fleet to the device, and must not be readable on the way either:
 //   - it is never in a stored script. The script names one of Fleet's own secret
@@ -130,6 +135,8 @@ CREATE TABLE IF NOT EXISTS custom_password_changes (
   notified_at    TIMESTAMP(6) NULL,
   typed          TINYINT(1) NOT NULL DEFAULT 0,
   secret_id      INT UNSIGNED NULL,
+  sign_out       TINYINT(1) NOT NULL DEFAULT 0,
+  sign_out_result VARCHAR(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   PRIMARY KEY (id),
   UNIQUE KEY idx_custom_password_changes_nonce (nonce),
   KEY idx_custom_password_changes_host (host_id, id)
@@ -151,6 +158,8 @@ CREATE TABLE IF NOT EXISTS custom_password_views (
 var customPasswordColumns = []customColumn{
 	{"custom_password_changes", "typed", "TINYINT(1) NOT NULL DEFAULT 0"},
 	{"custom_password_changes", "secret_id", "INT UNSIGNED NULL"},
+	{"custom_password_changes", "sign_out", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_password_changes", "sign_out_result", "VARCHAR(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
 }
 
 // customPasswordRemarks are the remarks the script can make about a change that worked.
@@ -168,6 +177,43 @@ var customPasswordRemarks = map[string]string{
 // customPasswordRemarkScriptError is added when the script ended with an error although
 // it had changed the password.
 const customPasswordRemarkScriptError = "The script reported an error after it had changed the password."
+
+// What the device can say about signing the account out ("signout: <keyword>"). Anything
+// else it prints there counts as nothing said.
+const (
+	customPasswordSignOutDone        = "done"          // the account's sessions are gone
+	customPasswordSignOutNotSignedIn = "not_signed_in" // there were none
+	customPasswordSignOutStarted     = "started"       // Windows was told, and had not finished
+	customPasswordSignOutFailed      = "failed"
+	// customPasswordSignOutUnknown is ours: sign-out was asked for and the device said nothing.
+	customPasswordSignOutUnknown = "unknown"
+)
+
+// customPasswordSignOutRemarks: what is added to the remarks when signing out did not
+// plainly work. (That it worked, or that nobody was signed in, is no remark.)
+var customPasswordSignOutRemarks = map[string]string{
+	customPasswordSignOutStarted: "Windows was told to sign the account out, and had not finished when the device answered.",
+	customPasswordSignOutFailed: "The password was changed, but the account could not be signed out. " +
+		"Sign it out on the device, or restart the device, for the new password to be needed.",
+	customPasswordSignOutUnknown: "The password was changed, but the device did not say whether the account was signed out.",
+}
+
+// customParseSignOut reads what the device said about signing the account out from the
+// script's output (from its marker line on).
+func customParseSignOut(rest string) string {
+	result := customPasswordSignOutUnknown
+	for _, line := range strings.Split(rest, "\n") {
+		keyword, ok := strings.CutPrefix(strings.TrimSpace(line), "signout:")
+		if !ok {
+			continue
+		}
+		switch keyword = strings.TrimSpace(keyword); keyword {
+		case customPasswordSignOutDone, customPasswordSignOutNotSignedIn, customPasswordSignOutStarted, customPasswordSignOutFailed:
+			result = keyword
+		}
+	}
+	return result
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 // Accounts and the script
@@ -280,7 +326,7 @@ func customSealForDevice(agentKey, nonce string, secret []byte) (string, error) 
 // free text that goes in, and it goes in base64-encoded. For a typed password,
 // typedSecret is the name of the Fleet secret variable that holds it, sealed: Fleet puts
 // the value in when the device fetches the script, so the stored script only has the name.
-func customRenderChangePassword(username string, forceChange bool, nonce, typedSecret string) (string, error) {
+func customRenderChangePassword(username string, forceChange, signOut bool, nonce, typedSecret string) (string, error) {
 	certPEM, err := customEscrowCertificatePEM()
 	if err != nil {
 		return "", err
@@ -291,13 +337,16 @@ func customRenderChangePassword(username string, forceChange bool, nonce, typedS
 	if !customPasswordUsernameOK(username) {
 		return "", errors.New("account name has an unexpected form")
 	}
-	force := "$false"
-	if forceChange {
-		force = "$true"
+	flag := func(on bool) string {
+		if on {
+			return "$true"
+		}
+		return "$false"
 	}
 	header := "$Nonce = '" + nonce + "'\n" +
 		"$UserB64 = '" + base64.StdEncoding.EncodeToString([]byte(username)) + "'\n" +
-		"$ForceChange = " + force + "\n"
+		"$ForceChange = " + flag(forceChange) + "\n" +
+		"$SignOut = " + flag(signOut) + "\n"
 	if typedSecret != "" {
 		if fleet.ValidateSecretVariableName(typedSecret) != nil {
 			return "", errors.New("secret variable name has an unexpected form")
@@ -404,7 +453,7 @@ func customPasswordsOnScriptResult(ctx context.Context, run *customScriptRun, ou
 	}
 	var change customPasswordChangeRecord
 	err := sqlx.GetContext(ctx, customCore.db, &change, `
-SELECT id, username, force_change, user_email, typed, secret_id,
+SELECT id, username, force_change, sign_out, user_email, typed, secret_id,
   (stored_at IS NOT NULL) AS is_stored, (notified_at IS NOT NULL) AS is_notified
 FROM custom_password_changes WHERE host_id = ? AND nonce = ?`, run.HostID, run.Nonce)
 	switch {
@@ -419,13 +468,13 @@ FROM custom_password_changes WHERE host_id = ? AND nonce = ?`, run.HostID, run.N
 	}
 
 	var cms []byte
-	var note string
+	var note, rest string
 	if change.Typed {
 		// Nothing comes back for a typed password; the script says that it set it.
 		if run.ExitCode == nil || *run.ExitCode != 0 || !strings.Contains(output, customTypedPasswordMarker) {
 			return nil
 		}
-		_, note = customParseRemarks(output)
+		rest, note = customParseRemarks(output)
 	} else {
 		cms, note = customParseTempPassword(output)
 		if cms == nil {
@@ -450,6 +499,15 @@ FROM custom_password_changes WHERE host_id = ? AND nonce = ?`, run.HostID, run.N
 		if run.ExitCode != nil && *run.ExitCode != 0 {
 			note = strings.TrimSpace(note + " " + customPasswordRemarkScriptError)
 		}
+		rest, _ = customParseRemarks(output)
+	}
+	// The password is changed. What became of signing the account out, if that was asked for.
+	signOut := ""
+	if change.SignOut {
+		signOut = customParseSignOut(rest)
+		if remark := customPasswordSignOutRemarks[signOut]; remark != "" {
+			note = strings.TrimSpace(note + " " + remark)
+		}
 	}
 
 	if !change.Stored {
@@ -466,15 +524,15 @@ SELECT EXISTS (SELECT 1 FROM custom_password_changes WHERE host_id = ? AND usern
 			if outdated || change.Typed {
 				// Also what a typed password comes to: done, and nothing to keep.
 				_, err := tx.ExecContext(ctx, `
-UPDATE custom_password_changes SET note = ?, stored_at = NOW(6), expires_at = NOW(6), removed_at = NOW(6)
-WHERE id = ? AND stored_at IS NULL`, note, change.ID)
+UPDATE custom_password_changes SET note = ?, sign_out_result = ?, stored_at = NOW(6), expires_at = NOW(6), removed_at = NOW(6)
+WHERE id = ? AND stored_at IS NULL`, note, signOut, change.ID)
 				if err != nil || outdated {
 					return err
 				}
 			} else if _, err := tx.ExecContext(ctx, `
 UPDATE custom_password_changes
-SET cms = ?, note = ?, stored_at = NOW(6), expires_at = NOW(6) + INTERVAL ? SECOND
-WHERE id = ? AND stored_at IS NULL`, cms, note, int(customPasswordKeepFor.Seconds()), change.ID); err != nil {
+SET cms = ?, note = ?, sign_out_result = ?, stored_at = NOW(6), expires_at = NOW(6) + INTERVAL ? SECOND
+WHERE id = ? AND stored_at IS NULL`, cms, note, signOut, int(customPasswordKeepFor.Seconds()), change.ID); err != nil {
 				return err
 			}
 			// An earlier password of the same account no longer opens anything.
@@ -487,7 +545,7 @@ WHERE host_id = ? AND username = ? AND id < ? AND cms IS NOT NULL`, run.HostID, 
 			return ctxerr.Wrap(ctx, err, "record password change")
 		}
 		customCoreLogInfo(ctx, "password changed on device", "host_id", run.HostID, "account", change.Username,
-			"typed", change.Typed, "force_change", change.ForceChange, "requested_by", change.UserEmail, "execution_id", run.ExecutionID)
+			"typed", change.Typed, "force_change", change.ForceChange, "sign_out", signOut, "requested_by", change.UserEmail, "execution_id", run.ExecutionID)
 	}
 	if !change.Notified {
 		detail := "Account " + change.Username
@@ -496,6 +554,12 @@ WHERE host_id = ? AND username = ? AND id < ? AND cms IS NOT NULL`, run.HostID, 
 		}
 		if change.ForceChange {
 			detail += " · a new password must be chosen at the next sign-in"
+		}
+		switch signOut {
+		case customPasswordSignOutDone:
+			detail += " · signed out of the device"
+		case customPasswordSignOutNotSignedIn:
+			detail += " · was not signed in"
 		}
 		if note != "" {
 			detail += " · " + note
@@ -518,6 +582,7 @@ type customPasswordChangeRecord struct {
 	ID          uint64 `db:"id"`
 	Username    string `db:"username"`
 	ForceChange bool   `db:"force_change"`
+	SignOut     bool   `db:"sign_out"`
 	UserEmail   string `db:"user_email"`
 	Typed       bool   `db:"typed"`
 	SecretID    *uint  `db:"secret_id"`
@@ -710,6 +775,8 @@ type customChangePasswordRequest struct {
 	ForceChange *bool `json:"force_change"`
 	// Password is the password to set. Left out or empty, the device makes a random one.
 	Password string `json:"password"`
+	// SignOut: sign the account out of the device right after the change. Off when left out.
+	SignOut bool `json:"sign_out"`
 }
 
 type customRevealPasswordRequest struct {
@@ -724,6 +791,11 @@ type customPasswordChange struct {
 	ForceChange bool   `json:"force_change" db:"force_change"`
 	// Typed: IT typed the password; else the device made it.
 	Typed bool `json:"typed" db:"typed"`
+	// SignOut: the account was to be signed out right after the change. SignOutResult is
+	// what came of it once the device has answered: done, not_signed_in, started, failed,
+	// unknown (the last three are also put into words in Note).
+	SignOut       bool   `json:"sign_out" db:"sign_out"`
+	SignOutResult string `json:"sign_out_result,omitempty" db:"sign_out_result"`
 	// Status: pending (on its way to the device), ready (the password the device made can
 	// be read), done (the typed password was set), expired (it could be read, and is no
 	// longer kept), failed, canceled.
@@ -864,7 +936,7 @@ func customLatestPasswordChange(ctx context.Context, hostID uint) (*customPasswo
 	var change customPasswordChange
 	// custom_script_runs is ours; the run is found by the one-time value it shares with the request.
 	err := sqlx.GetContext(ctx, customCore.db, &change, `
-SELECT c.id, c.username, c.force_change, c.typed, c.note, c.user_email, c.requested_at, c.stored_at, c.expires_at,
+SELECT c.id, c.username, c.force_change, c.typed, c.sign_out, c.sign_out_result, c.note, c.user_email, c.requested_at, c.stored_at, c.expires_at,
   c.views, c.last_viewed_at, c.last_viewed_by, (c.cms IS NOT NULL) AS has_secret,
   (r.id IS NOT NULL) AS has_run, r.finished_at AS run_finished_at, r.handled_at AS run_handled_at,
   r.exit_code AS run_exit_code, COALESCE(r.summary, '') AS run_summary
@@ -978,8 +1050,8 @@ SELECT EXISTS (SELECT 1 FROM custom_script_runs WHERE host_id = ? AND script = ?
 	// and nobody could read, or a secret variable nobody remembers, would be worse than a
 	// request that leads nowhere.
 	if _, err := customCore.db.ExecContext(bg, `
-INSERT INTO custom_password_changes (host_id, username, force_change, nonce, user_id, user_email, typed)
-VALUES (?, ?, ?, ?, ?, ?, ?)`, host.ID, username, forceChange, nonce, user.ID, user.Email, typed); err != nil {
+INSERT INTO custom_password_changes (host_id, username, force_change, nonce, user_id, user_email, typed, sign_out)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, host.ID, username, forceChange, nonce, user.ID, user.Email, typed, req.SignOut); err != nil {
 		return fail(ctxerr.Wrap(ctx, err, "record password change"))
 	}
 	// A typed password: sealed for this device, and handed to Fleet as a secret variable
@@ -1011,7 +1083,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, host.ID, username, forceChange, nonce, user.ID, u
 			return fail(ctxerr.Wrap(ctx, err, "record secret variable of password change"))
 		}
 	}
-	contents, err := customRenderChangePassword(username, forceChange, nonce, secretName)
+	contents, err := customRenderChangePassword(username, forceChange, req.SignOut, nonce, secretName)
 	if err != nil {
 		undo(err)
 		return fail(customScriptUserError(err))
@@ -1023,7 +1095,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`, host.ID, username, forceChange, nonce, user.ID, u
 		return fail(customScriptUserError(err))
 	}
 	customCoreLogInfo(ctx, "password change requested", "host_id", host.ID, "account", username,
-		"typed", typed, "force_change", forceChange, "user_id", user.ID, "user_email", user.Email)
+		"typed", typed, "force_change", forceChange, "sign_out", req.SignOut, "user_id", user.ID, "user_email", user.Email)
 	return customPasswordStatus(ctx, host), nil
 }
 

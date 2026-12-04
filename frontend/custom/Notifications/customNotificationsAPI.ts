@@ -15,7 +15,8 @@ export type CustomNotificationType =
   | "erase_failed"
   | "erase_not_stopped"
   | "erase_unconfirmed"
-  | "erase_unclear";
+  | "erase_unclear"
+  | "erase_dismissed";
 
 export interface ICustomNotification {
   id: number;

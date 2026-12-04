@@ -76,7 +76,11 @@ func TestCustomGroupEnrollSecretsMySQL(t *testing.T) {
 	// Before the feature runs, enrolling works as in stock Fleet.
 	early := enrollAgent("early", officeSecret)
 
-	InitCustomGroups(ctx, ds, dbConns, slog.New(slog.DiscardHandler))
+	// The feature's background loop ends with the test: left running, it would look at
+	// the database a minute later, when this test's connection is gone.
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	t.Cleanup(stopLoop)
+	InitCustomGroups(loopCtx, ds, dbConns, slog.New(slog.DiscardHandler))
 	require.True(t, fleet.CustomGroupsReady.Load())
 	assert.Empty(t, groupOf(early))
 

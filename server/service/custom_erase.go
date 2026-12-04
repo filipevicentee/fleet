@@ -6,15 +6,20 @@ package service
 //
 // How: a built-in script (custom_scripts/erase-device.ps1), queued like every other script
 // of ours. It first checks on the device that Windows can erase it at all (the Windows
-// Recovery Environment is on, no other built-in drive is in the way) and says why if not.
-// Then it asks Windows for its own remote wipe in protected mode, with a minute's delay
-// so that the agent can still report "accepted". After that the device is gone: the wipe
-// removes the agent too, so nothing ever reports that it finished.
+// Recovery Environment is on, no other built-in drive is in the way, the system drive has
+// room) and says why if not. Then it asks Windows for its own remote wipe, the ordinary
+// kind, with a minute's delay so that the agent can still report "accepted". After that
+// the device is gone: the wipe removes the agent too, so nothing ever reports that it
+// finished. (Not the protected kind: it left PCs with HP's recovery partitions unable to
+// start, see the script.)
 //
 // What we can still tell afterwards, from the device's host record (which is kept):
-//   - it enrolled again after the erase: the erase went through, and it was set up again;
-//   - it is still reporting a quarter of an hour after it accepted: the erase did not go
-//     through (Windows gave up), which IT must know. That raises a notification.
+//   - it enrolled again after the erase: the erase went through, and it was set up again.
+//     The marker next to its name goes at that moment;
+//   - it is reporting again with the agent it had before, and goes on doing so: the erase
+//     did not go through, or the device was put back as it was (a backup, a virtual
+//     machine's checkpoint). Fleet cannot tell those two apart. That raises a
+//     notification, and an admin can erase again or dismiss it.
 // A device that is never seen again is the normal case.
 //
 // Only global admins may erase a device or withdraw a request that has not reached it.
@@ -112,6 +117,8 @@ const (
 	// What became of a device that accepted the erase, as far as it can be told.
 	customEraseReturned   = "returned"    // it enrolled again: erased, and set up again
 	customEraseStillThere = "still_there" // it went on reporting: not erased
+	// customEraseDismissed: it went on reporting, an admin has looked at it and settled it.
+	customEraseDismissed = "dismissed"
 )
 
 var customEraseTables = []string{`
@@ -603,6 +610,22 @@ func customErasesSweep(ctx context.Context) error {
 	return first
 }
 
+// customEraseStillThereDetail says what Fleet saw, and no more: the same agent enrolment
+// reporting again is also what a device put back from a backup looks like.
+const customEraseStillThereDetail = "The device accepted the erase and is reporting to Fleet again with the same agent as before. " +
+	"So it was not erased, or it was put back as it was (from a backup or a virtual machine checkpoint). " +
+	"Look at the device. On its page an admin can erase it again, or dismiss this."
+
+// customEraseReturnedSQL says, of an accepted erase e and its device's record h (Fleet's
+// hosts, only read), that the device came back after the erase: it enrolled again since
+// (Fleet sets last_enrolled_at when osquery enrolls) AND its agent is another enrolment
+// than the one the erase was for (the fingerprint of customEnrollmentFingerprint, worked
+// out in SQL). Both, because an erase is tied to one agent enrolment everywhere else:
+// osquery asking for a new key of its own on a device that was not erased must not make
+// "did not go through" go away. The status endpoint and the sweep both go by this.
+const customEraseReturnedSQL = `(h.last_enrolled_at > e.accepted_at
+  AND (e.agent_key_sha256 = '' OR SHA2(COALESCE(h.orbit_node_key, ''), 256) <> e.agent_key_sha256))`
+
 // customErasesFollowUp works out what became of the devices that accepted an erase.
 func customErasesFollowUp(ctx context.Context) error {
 	// hosts and host_seen_times are Fleet's; only read.
@@ -617,14 +640,14 @@ func customErasesFollowUp(ctx context.Context) error {
 	}
 	err := sqlx.SelectContext(ctx, customCore.db, &rows, `
 SELECT e.id, e.host_id, e.user_email, e.outcome,
-  (h.last_enrolled_at > e.accepted_at) AS returned,
+  `+customEraseReturnedSQL+` AS returned,
   (e.seen_again_at IS NOT NULL) AS seen_again,
   (e.seen_again_at IS NOT NULL AND COALESCE(hst.seen_time > e.seen_again_at + INTERVAL ? SECOND, 0)) AS still_there
 FROM custom_erases e
 JOIN hosts h ON h.id = e.host_id
 LEFT JOIN host_seen_times hst ON hst.host_id = e.host_id
 WHERE e.accepted_at IS NOT NULL AND (
-  (e.outcome <> ? AND h.last_enrolled_at > e.accepted_at)
+  (e.outcome <> ? AND `+customEraseReturnedSQL+`)
   OR (e.outcome = '' AND hst.seen_time > e.accepted_at + INTERVAL ? SECOND
       AND (e.seen_again_at IS NULL OR hst.seen_time > e.seen_again_at + INTERVAL ? SECOND)))
 ORDER BY e.id LIMIT 100`, int(customEraseStillThereFor.Seconds()), customEraseReturned, int(customEraseStillThereAfter.Seconds()),
@@ -659,8 +682,7 @@ ORDER BY e.id LIMIT 100`, int(customEraseStillThereFor.Seconds()), customEraseRe
 		case r.StillThere:
 			_, err = customNotify(ctx, customNotification{
 				Type: customNotifyEraseFailed, HostID: r.HostID, Actor: r.UserEmail,
-				Detail: "The device accepted the erase but goes on reporting to Fleet, so it was not erased. " +
-					"Windows gives up when its recovery cannot do the job; look at the device.",
+				Detail: customEraseStillThereDetail,
 			}, customEraseOpenKey(r.HostID))
 			if err == nil {
 				_, err = customCore.db.ExecContext(ctx,
@@ -852,6 +874,7 @@ func attachCustomEraseRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	ue.GET("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/erase", customGetEraseStatusEndpoint, customEraseRequest{})
 	ue.POST("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/erase", customEraseHostEndpoint, customEraseHostRequest{})
 	ue.POST("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/erase/cancel", customCancelEraseEndpoint, customEraseRequest{})
+	ue.POST("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/erase/dismiss", customDismissEraseEndpoint, customEraseRequest{})
 }
 
 type customEraseRequest struct {
@@ -885,7 +908,8 @@ type customErase struct {
 	Status string `json:"status" db:"-"`
 	Detail string `json:"detail,omitempty" db:"-"`
 	// Outcome, for an accepted erase once it can be told: "returned" (the device enrolled
-	// again afterwards) or "still_there" (it went on reporting: not erased).
+	// again afterwards), "still_there" (it went on reporting: not erased, or put back as
+	// it was) or "dismissed" (still there, and an admin settled it).
 	Outcome     string    `json:"outcome,omitempty" db:"outcome"`
 	RequestedBy string    `json:"requested_by" db:"user_email"`
 	RequestedAt time.Time `json:"requested_at" db:"requested_at"`
@@ -897,8 +921,11 @@ type customErase struct {
 	// CanWithdraw: still queued, and not picked up.
 	CanWithdraw bool `json:"can_withdraw" db:"-"`
 
-	Nonce       string     `json:"-" db:"nonce"`
-	RefusedAt   *time.Time `json:"-" db:"refused_at"`
+	Nonce     string     `json:"-" db:"nonce"`
+	RefusedAt *time.Time `json:"-" db:"refused_at"`
+	// CameBack: the device enrolled again, as a new agent enrolment, after it accepted
+	// the erase (customEraseReturnedSQL).
+	CameBack    bool       `json:"-" db:"came_back"`
 	RunFinished *time.Time `json:"-" db:"run_finished_at"`
 	RunHandled  *time.Time `json:"-" db:"run_handled_at"`
 	RunExitCode *int64     `json:"-" db:"run_exit_code"`
@@ -918,6 +945,11 @@ func (e *customErase) resolve(now time.Time) {
 		e.Status = customEraseAccepted
 		if withdrawn {
 			e.Detail = "It had been withdrawn or canceled in Fleet, but the device already had it."
+		}
+		// Known from the moment the device enrolls, not only once the sweep has written it
+		// down: a device that was set up again shows no erase.
+		if e.CameBack {
+			e.Outcome = customEraseReturned
 		}
 	case e.RunExitCode != nil && e.RunHandled == nil:
 		e.Status = customErasePending // the answer just arrived and is being read
@@ -981,10 +1013,12 @@ func (r customEraseStatusResponse) Error() error { return r.Err }
 
 func customLatestErase(ctx context.Context, hostID uint) (*customErase, error) {
 	var erase customErase
-	// custom_script_runs is ours; the run is found by the one-time value it shares with the request.
+	// custom_script_runs is ours; the run is found by the one-time value it shares with the
+	// request. hosts is Fleet's; only read.
 	err := sqlx.GetContext(ctx, customCore.db, &erase, `
 SELECT e.id, e.nonce, e.outcome, e.user_email, e.requested_at, e.fetched_at, e.accepted_at, e.refused_at, e.canceled_at, e.canceled_by,
-  r.finished_at AS run_finished_at, r.handled_at AS run_handled_at, r.exit_code AS run_exit_code, COALESCE(r.summary, '') AS run_summary, COALESCE(r.execution_id, '') AS execution_id
+  r.finished_at AS run_finished_at, r.handled_at AS run_handled_at, r.exit_code AS run_exit_code, COALESCE(r.summary, '') AS run_summary, COALESCE(r.execution_id, '') AS execution_id,
+  COALESCE((SELECT `+customEraseReturnedSQL+` FROM hosts h WHERE h.id = e.host_id), 0) AS came_back
 FROM custom_erases e
 LEFT JOIN custom_script_runs r ON r.host_id = e.host_id AND r.script = ? AND r.nonce = e.nonce
 WHERE e.host_id = ? ORDER BY e.id DESC LIMIT 1`, customScriptEraseDevice, hostID)
@@ -1226,5 +1260,63 @@ WHERE id = ? AND fetched_at IS NULL AND accepted_at IS NULL AND canceled_at IS N
 		}
 	}
 	customCoreLogInfo(bg, "erase withdrawn", "host_id", host.ID, "user_id", user.ID, "user_email", user.Email)
+	return customEraseStatus(ctx, host), nil
+}
+
+// customDismissEraseEndpoint settles an erase that "did not go through" without asking
+// for another: an admin has looked at the device (it was put back from a backup, say, or
+// is dealt with some other way). The marker next to its name goes, the open notification
+// is closed, and who did it is on record. Only for that one state: an erase that may
+// still be under way cannot be waved away.
+func customDismissEraseEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+	req := request.(*customEraseRequest)
+	fail := func(err error) (fleet.Errorer, error) { return customEraseStatusResponse{Err: err}, nil }
+	host, user, err := customEraseAdmin(ctx, req.ID)
+	if err != nil {
+		return fail(err)
+	}
+	bg := context.WithoutCancel(ctx)
+	// Under the device's lock for erase requests: what is settled here is the erase that
+	// was looked at, and not a newer request's entry that came in between.
+	unlock, err := customEraseLock(bg, host.ID)
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
+	latest, err := customLatestErase(ctx, host.ID)
+	if err != nil {
+		return fail(err)
+	}
+	nothing := &fleet.ConflictError{Message: "There is no erase that did not go through to dismiss for this device."}
+	if latest == nil || latest.Status != customEraseAccepted || latest.Outcome != customEraseStillThere {
+		return fail(nothing)
+	}
+	res, err := customCore.db.ExecContext(bg,
+		`UPDATE custom_erases SET outcome = ?, outcome_at = NOW(6) WHERE id = ? AND outcome = ?`,
+		customEraseDismissed, latest.ID, customEraseStillThere)
+	if err != nil {
+		return fail(ctxerr.Wrap(ctx, err, "record dismissed erase"))
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fail(nothing) // settled by the sweep in this very moment (the device came back)
+	}
+	name := host.DisplayName()
+	if label, ok := customHostLabelOf(bg, host.ID); ok {
+		name = label.Name
+	}
+	if err := customNotifyClosedBy(bg, customEraseOpenKey(host.ID), user.Email); err != nil {
+		customCoreLogError(bg, "close the notification of a dismissed erase", err, "host_id", host.ID)
+	}
+	detail := "\"Erase did not go through\" was dismissed for this device."
+	if latest.AcceptedAt != nil {
+		detail = fmt.Sprintf("\"Erase did not go through\" was dismissed for this device. It had accepted an erase on %s and went on reporting to Fleet.",
+			latest.AcceptedAt.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+	if _, err := customNotify(bg, customNotification{
+		Type: customNotifyEraseDismissed, HostID: host.ID, HostName: name, Actor: user.Email, Detail: detail,
+	}, ""); err != nil {
+		customCoreLogError(bg, "record that an erase was dismissed", err, "host_id", host.ID)
+	}
+	customCoreLogInfo(bg, "erase that did not go through was dismissed", "host_id", host.ID, "user_id", user.ID, "user_email", user.Email)
 	return customEraseStatus(ctx, host), nil
 }

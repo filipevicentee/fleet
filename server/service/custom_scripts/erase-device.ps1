@@ -11,15 +11,20 @@
 #      agent that was enrolled anew, or a Windows that was installed after that time, is
 #      not erased. The same check keeps this text from erasing any other device.
 #   1. Checks that Windows can erase this device at all: no other built-in drive may be
-#      locked or unreadable, Windows must offer its erase function, and the Windows
-#      Recovery Environment must be on (it is what does the erasing; this script switches
-#      it on if it is off). If something is in the way, the reason is printed and no
-#      erase is started.
-#   2. Tells Windows to erase the device with its own "remote wipe" function in protected
-#      mode (doWipeProtected): everything on the device is removed, including the Fleet
-#      agent, and the erase goes on even if the device is switched off half-way. This
+#      locked or unreadable, the system drive must have room for Windows to set itself up
+#      again, Windows must offer its erase function, and the Windows Recovery Environment
+#      must be on (it is what does the erasing; this script switches it on if it is off).
+#      If something is in the way, the reason is printed and no erase is started.
+#      Deliberately NOT checked: battery, a pending restart, pending updates. An erase is
+#      asked for when it no longer matters what is on the device.
+#   2. Tells Windows to erase the device with its own "remote wipe" function, the ordinary
+#      kind (doWipe): everything on the device is removed, including the Fleet agent. This
 #      starts one minute after the script has ended, so that the agent can still report
 #      to Fleet that the device accepted it. After that the device does not report again.
+#      NOT the protected kind (doWipeProtected), which has no way back when Windows cannot
+#      finish: on PCs with the manufacturer's own recovery partitions after Windows' (HP
+#      Sure Recover: SR_AED, SR_IMAGE) it left the device unable to start, where the
+#      ordinary kind went through and left those partitions alone (tried 2026-12-04).
 #
 # What it answers, and Fleet goes by nothing else:
 #   - "FLEET-ERASE-STARTED v1": the erase is set to start on this device.
@@ -38,6 +43,7 @@ param(
     [scriptblock]$ReagentcProvider,
     [scriptblock]$EraseTaskProvider,
     [string]$NodeKeyFile,
+    [scriptblock]$FreeSpaceProvider,
     [int]$DelaySeconds = 60
 )
 
@@ -65,7 +71,7 @@ $session = New-CimSession
 $parameters = New-Object Microsoft.Management.Infrastructure.CimMethodParametersCollection
 $parameters.Add([Microsoft.Management.Infrastructure.CimMethodParameter]::Create('param', '', 'String', 'In'))
 $instance = Get-CimInstance -Namespace $namespace -ClassName 'MDM_RemoteWipe' -Filter "ParentID='./Vendor/MSFT' and InstanceID='RemoteWipe'"
-$null = $session.InvokeMethod($namespace, $instance, 'doWipeProtectedMethod', $parameters)
+$null = $session.InvokeMethod($namespace, $instance, 'doWipeMethod', $parameters)
 '@
 
 $ReagentcExe = Join-Path $env:SystemRoot 'System32\reagentc.exe'
@@ -105,6 +111,17 @@ function Get-DriveProblems {
         }
     }
     return $problems
+}
+
+# Windows puts its new copy together on the system drive while the old one is still there.
+# With less than this free the erase is not started. (Not known how much is free: not a
+# reason to refuse.)
+$MinFreeGB = 10
+
+# Free space on the system drive in bytes, or nothing when Windows will not say.
+function Get-SystemDriveFreeBytes {
+    if ($FreeSpaceProvider) { return (& $FreeSpaceProvider) }
+    try { return ([IO.DriveInfo]::new($env:SystemDrive)).TotalFreeSpace } catch { return $null }
 }
 
 # The three things done to Windows' list of scheduled tasks. Only these are replaced in
@@ -234,6 +251,13 @@ try {
 
     $problems = @(Get-DriveProblems)
     if ($problems.Count -gt 0) { throw "Windows could not erase this device as it is. $($problems -join ' ') Nothing was changed." }
+
+    $free = Get-SystemDriveFreeBytes
+    if ($null -ne $free -and [double]$free -lt ($MinFreeGB * 1GB)) {
+        # Rounded down, so that it never reads as the amount that would have been enough.
+        $freeGB = [math]::Floor([double]$free / 1GB * 10) / 10
+        throw "Drive $($env:SystemDrive) has only $freeGB GB free, and Windows needs room there to set itself up again, so it was not erased. Free up at least $MinFreeGB GB and ask again. Nothing was changed."
+    }
 
     $instance = Get-CimInstance -Namespace 'root\cimv2\mdm\dmmap' -ClassName 'MDM_RemoteWipe' -Filter "ParentID='./Vendor/MSFT' and InstanceID='RemoteWipe'"
     if (-not $instance) { throw 'This Windows does not offer its erase function here (the device management bridge has no RemoteWipe). Nothing was changed.' }

@@ -50,6 +50,8 @@ const (
 	customNotifyEraseUnconfirmed = "erase_unconfirmed"
 	// A device ran the erase script and did not say whether the erase was started.
 	customNotifyEraseUnclear = "erase_unclear"
+	// A record: an admin dismissed "Erase did not go through" for a device.
+	customNotifyEraseDismissed = "erase_dismissed"
 
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
@@ -177,9 +179,15 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 // customNotifyResolved closes the open entry with that key, if there is one, because the
 // problem is gone.
 func customNotifyResolved(ctx context.Context, openKey string) error {
+	return customNotifyClosedBy(ctx, openKey, customNotifyClosedByResolved)
+}
+
+// customNotifyClosedBy closes the open entry with that key, if there is one, in the name
+// of who settled it (a user's email when a person did, on the device's own page).
+func customNotifyClosedBy(ctx context.Context, openKey, who string) error {
 	_, err := customCore.db.ExecContext(ctx, `
 UPDATE custom_notifications SET closed_at = NOW(6), closed_by = ?, open_key = NULL WHERE open_key = ?`,
-		customNotifyClosedByResolved, openKey)
+		customCleanText(who, 255), openKey)
 	return ctxerr.Wrap(ctx, err, "close custom notification")
 }
 
@@ -314,7 +322,7 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 	case "info":
 		where = `type IN ('` + customNotifyKeyShown + `', '` + customNotifyNewDevice + `', '` + customNotifyPasswordChanged +
 			`', '` + customNotifyPasswordShown + `', '` + customNotifyEraseRequested + `', '` + customNotifyEraseStarted +
-			`', '` + customNotifyEraseUnconfirmed + `')`
+			`', '` + customNotifyEraseUnconfirmed + `', '` + customNotifyEraseDismissed + `')`
 	case "closed":
 		where = `closed_at IS NOT NULL`
 	case "all":

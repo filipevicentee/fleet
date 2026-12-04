@@ -62,6 +62,7 @@ export const TYPE_LABELS: Record<CustomNotificationType, string> = {
   erase_not_stopped: "Erase could not be stopped",
   erase_unconfirmed: "Erase not confirmed",
   erase_unclear: "Erase answer unclear",
+  erase_dismissed: "Erase dismissed",
 };
 
 const FILTERS: { value: CustomNotificationFilter; label: string }[] = [
@@ -155,6 +156,13 @@ export const NotificationText = ({ n }: { n: ICustomNotification }) => {
       return <>{device} picked up an erase and was set up again</>;
     case "erase_unclear":
       return <>{device} did not say whether it started erasing itself</>;
+    case "erase_dismissed":
+      return (
+        <>
+          {n.actor || "Someone"} dismissed &quot;Erase did not go through&quot;
+          for {device}
+        </>
+      );
     case "password_shown":
       return (
         <>

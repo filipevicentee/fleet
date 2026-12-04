@@ -91,6 +91,36 @@ func (c *customCoreTest) newHost(name, platform string, withAgent bool) *fleet.H
 	return h
 }
 
+// host reads the device's record afresh.
+func (c *customCoreTest) host(h *fleet.Host) *fleet.Host {
+	c.t.Helper()
+	fresh, err := c.ds.Host(c.ctx, h.ID)
+	require.NoError(c.t, err)
+	return fresh
+}
+
+// enrollOsquery plays osquery enrolling on the device's hardware, through Fleet's own
+// enrolment: Fleet takes it for the record it has of that hardware. Our enrolment hook is
+// called as Fleet's service calls it.
+func (c *customCoreTest) enrollOsquery(h *fleet.Host) {
+	c.t.Helper()
+	enrolled, err := c.ds.EnrollOsquery(c.ctx,
+		fleet.WithEnrollOsqueryHostID(*h.OsqueryHostID), fleet.WithEnrollOsqueryHardwareUUID(h.UUID),
+		fleet.WithEnrollOsqueryHardwareSerial(h.HardwareSerial), fleet.WithEnrollOsqueryNodeKey(uuid.New().String()))
+	require.NoError(c.t, err)
+	require.Equal(c.t, h.ID, enrolled.ID, "the same record as before")
+	customGroupsOnEnroll(c.ctx, h.ID, "some-secret")
+}
+
+// enrollAfresh plays a device whose agent was installed anew (after Windows was set up
+// again, say): the agent enrolls with a key of its own, then osquery does.
+func (c *customCoreTest) enrollAfresh(h *fleet.Host) {
+	c.t.Helper()
+	test.SetOrbitEnrollment(c.t, h, c.ds)
+	customGroupsOnEnroll(c.ctx, h.ID, "some-secret")
+	c.enrollOsquery(h)
+}
+
 // online makes the device count as online or offline by Fleet's own rule (last seen).
 func (c *customCoreTest) online(h *fleet.Host, online bool) {
 	c.t.Helper()

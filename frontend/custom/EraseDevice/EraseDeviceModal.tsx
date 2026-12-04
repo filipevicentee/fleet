@@ -2,7 +2,8 @@
 // admin types the device's name to confirm; the device then checks that Windows can erase
 // it, says so, and erases itself. Until the device has picked the request up, the same
 // dialog withdraws it. What is said about a request's state are the server's words: only
-// the server knows whether the device has it already.
+// the server knows whether the device has it already. An erase that did not go through
+// can be asked for again, or dismissed.
 import React, { useState } from "react";
 import { useMutation, useQueryClient } from "react-query";
 
@@ -70,6 +71,20 @@ const EraseDeviceModal = ({ host, onExit }: IEraseDeviceModalProps) => {
     }
   );
 
+  const { mutate: dismiss, isLoading: isDismissing } = useMutation(
+    () => customEraseAPI.dismiss(hostId),
+    {
+      onSuccess: async (resp) => {
+        notify.success(
+          "Dismissed. The marker is gone and its notification is closed."
+        );
+        await onDone(resp);
+        onExit();
+      },
+      onError: onFailed("Couldn't dismiss this. Please try again."),
+    }
+  );
+
   const name = data?.name || host.display_name || "";
   const latest = data?.latest ?? null;
   const device = <b>{name || "This device"}</b>;
@@ -120,40 +135,60 @@ const EraseDeviceModal = ({ host, onExit }: IEraseDeviceModalProps) => {
     </div>
   );
 
-  const renderAccepted = () => (
-    <div className={`${baseClass}__result`}>
-      {latest?.outcome === "still_there" ? (
-        <InfoBanner color="yellow">
-          {device} accepted the erase on {formatEraseDate(latest.accepted_at)},
-          but it is still reporting to Fleet: it was not erased. Windows gives
-          up when its recovery cannot do the job. Look at the device before
-          trying again.
-        </InfoBanner>
-      ) : (
-        <p>
-          {device} accepted the erase on {formatEraseDate(latest?.accepted_at)}.
-          It erases itself now and does not report again: Fleet cannot tell you
-          when it has finished.
-        </p>
-      )}
-      {latest?.detail && (
-        <InfoBanner color="yellow">{latest.detail}</InfoBanner>
-      )}
-      <p className={`${baseClass}__help`}>
-        Do not delete the device in Fleet. When it is set up again and the agent
-        is installed, it comes back as this same record, with its name, user and
-        group, and a new BitLocker key is stored by itself.
-      </p>
-      <div className="modal-cta-wrap">
-        <Button onClick={onExit}>Done</Button>
-        {data?.can_erase && latest?.outcome === "still_there" && (
-          <Button variant="secondary" onClick={() => setFormWanted(true)}>
-            Erase again
-          </Button>
+  const renderAccepted = () => {
+    const stillThere = latest?.outcome === "still_there";
+    return (
+      <div className={`${baseClass}__result`}>
+        {stillThere ? (
+          <InfoBanner color="yellow">
+            {device} accepted the erase on{" "}
+            {formatEraseDate(latest?.accepted_at)}, and is reporting to Fleet
+            again with the same agent as before. So it was not erased, or it was
+            put back as it was (from a backup or a virtual machine checkpoint).
+            Look at the device.
+          </InfoBanner>
+        ) : (
+          <p>
+            {device} accepted the erase on{" "}
+            {formatEraseDate(latest?.accepted_at)}. It erases itself now and
+            does not report again: Fleet cannot tell you when it has finished.
+          </p>
         )}
+        {latest?.detail && (
+          <InfoBanner color="yellow">{latest.detail}</InfoBanner>
+        )}
+        <p className={`${baseClass}__help`}>
+          {stillThere
+            ? "An admin can erase it again, or dismiss this. Dismissing changes nothing on the device: it takes the marker off the device's page and closes the notification."
+            : "Do not delete the device in Fleet. When it is set up again and the agent is installed, it comes back as this same record, with its name, user and group, and a new BitLocker key is stored by itself."}
+        </p>
+        <div className="modal-cta-wrap">
+          <Button onClick={onExit} disabled={isDismissing}>
+            Done
+          </Button>
+          {data?.can_erase && stillThere && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => setFormWanted(true)}
+                disabled={isDismissing}
+              >
+                Erase again
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => dismiss()}
+                isLoading={isDismissing}
+                disabled={isDismissing}
+              >
+                Dismiss
+              </Button>
+            </>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderForm = (overview: ICustomEraseOverview) => {
     if (!overview.supported || !overview.can_erase) {
@@ -205,9 +240,9 @@ const EraseDeviceModal = ({ host, onExit }: IEraseDeviceModalProps) => {
         <ul className={`${baseClass}__points`}>
           <li>
             The device first checks that Windows can erase it. If not (the
-            Windows Recovery Environment cannot be switched on, or another
-            built-in drive is locked or unreadable), nothing is changed and you
-            see the reason here.
+            Windows Recovery Environment cannot be switched on, another built-in
+            drive is locked or unreadable, or the Windows drive has less than 10
+            GB free), nothing is changed and you see the reason here.
           </li>
           <li>
             It then tells Fleet that it accepted, and starts a minute later.
@@ -215,9 +250,9 @@ const EraseDeviceModal = ({ host, onExit }: IEraseDeviceModalProps) => {
             erase has finished.
           </li>
           <li>
-            The erase goes on even if the device is switched off half-way. On
-            some devices this kind of erase can leave Windows unable to start;
-            Windows then has to be installed again from a USB stick.
+            If the device is switched off half-way, or Windows cannot finish, it
+            may start again as it was, or Windows may have to be installed again
+            from a USB stick.
           </li>
           {isOffline && (
             <li>
@@ -276,6 +311,7 @@ const EraseDeviceModal = ({ host, onExit }: IEraseDeviceModalProps) => {
     if (
       latest?.status === "accepted" &&
       latest.outcome !== "returned" &&
+      latest.outcome !== "dismissed" &&
       !formWanted
     ) {
       return renderAccepted();

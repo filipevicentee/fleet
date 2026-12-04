@@ -266,11 +266,11 @@ WHERE e.host_id = ? AND e.accepted_at = hsr.updated_at`, accepted.ExecutionID, p
 	assert.Equal(t, customEraseAccepted, st.Latest.Status)
 	assert.Equal(t, customEraseStillThere, st.Latest.Outcome)
 	require.Len(t, c.notifications(customNotifyEraseFailed, true), 1)
-	assert.Contains(t, c.notifications(customNotifyEraseFailed, true)[0], "goes on reporting to Fleet, so it was not erased")
+	assert.Contains(t, c.notifications(customNotifyEraseFailed, true)[0], "is reporting to Fleet again with the same agent as before")
 	require.NoError(t, customErasesSweep(c.ctx))
 	assert.Len(t, c.notifications(customNotifyEraseFailed, false), 2, "told once")
 	// Should it then turn up freshly enrolled after all, that puts the verdict right.
-	c.exec(`UPDATE hosts SET last_enrolled_at = NOW() WHERE id = ?`, pc.ID)
+	c.enrollAfresh(pc)
 	require.NoError(t, customErasesSweep(c.ctx))
 	assert.Equal(t, customEraseReturned, status(admin, pc).Latest.Outcome)
 	assert.Zero(t, c.openCount())
@@ -283,9 +283,7 @@ WHERE e.host_id = ? AND e.accepted_at = hsr.updated_at`, accepted.ExecutionID, p
 	c.report(back, c.onePending(back).ExecutionID, customTestEraseAccepted, 0)
 	assert.Equal(t, 1, fetched(back), "a device that answers has picked it up, whether we saw that or not")
 	c.exec(`UPDATE custom_erases SET accepted_at = accepted_at - INTERVAL 1 DAY WHERE host_id = ?`, back.ID)
-	test.SetOrbitEnrollment(t, back, c.ds) // the agent is installed again: the device enrolls afresh
-	customGroupsOnEnroll(c.ctx, back.ID, "some-secret")
-	c.exec(`UPDATE hosts SET last_enrolled_at = NOW() WHERE id = ?`, back.ID)
+	c.enrollAfresh(back) // the agent is installed again: the device enrolls afresh
 	assert.Equal(t, 1, c.count(`SELECT COUNT(*) FROM hosts WHERE hostname = 'pc-2'`), "still one record")
 	require.NoError(t, customErasesSweep(c.ctx))
 	st = status(admin, back)
@@ -972,4 +970,223 @@ func TestCustomEraseThenBitLockerMySQL(t *testing.T) {
 	latest, err := customLatestErase(c.ctx, pc.ID)
 	require.NoError(t, err)
 	assert.Equal(t, customEraseReturned, latest.Outcome)
+}
+
+// What Fleet says of a device after it accepted an erase, with Fleet's own enrolment doing
+// the enrolling. Set up again and added back: no marker from that moment on, and never
+// "did not go through". Put back as it was, so that the same agent reports on: "did not
+// go through", which an admin can dismiss.
+func TestCustomEraseAfterwardsMySQL(t *testing.T) {
+	c := newCustomCoreTest(t)
+	admin, maintainer, observer := c.as(c.admin), c.as(test.UserMaintainer), c.as(test.UserObserver)
+	var denied *fleet.PermissionError
+	var conflict *fleet.ConflictError
+
+	status := func(who context.Context, h *fleet.Host) customEraseStatusResponse {
+		resp, err := customGetEraseStatusEndpoint(who, &customEraseRequest{ID: h.ID}, nil)
+		require.NoError(t, err)
+		return resp.(customEraseStatusResponse)
+	}
+	erase := func(h *fleet.Host) {
+		resp, err := customEraseHostEndpoint(admin, &customEraseHostRequest{ID: h.ID, Confirm: h.Hostname}, nil)
+		require.NoError(t, err)
+		require.NoError(t, resp.(customEraseStatusResponse).Err)
+	}
+	dismiss := func(who context.Context, h *fleet.Host) customEraseStatusResponse {
+		resp, err := customDismissEraseEndpoint(who, &customEraseRequest{ID: h.ID}, nil)
+		require.NoError(t, err)
+		return resp.(customEraseStatusResponse)
+	}
+	// device adds a device that enrolled a month ago.
+	device := func(name string) *fleet.Host {
+		h := c.newHost(name, "windows", true)
+		c.exec(`UPDATE hosts SET last_enrolled_at = NOW() - INTERVAL 30 DAY WHERE id = ?`, h.ID)
+		return h
+	}
+	// accepted plays the device answering its erase, that long ago.
+	accepted := func(h *fleet.Host, ago time.Duration) {
+		erase(h)
+		c.report(h, c.onePending(h).ExecutionID, customTestEraseAccepted, 0)
+		c.exec(`UPDATE custom_erases SET accepted_at = accepted_at - INTERVAL ? SECOND WHERE host_id = ? AND outcome = ''`, int(ago.Seconds()), h.ID)
+	}
+	outcomeOnRecord := func(h *fleet.Host) string {
+		var outcome string
+		require.NoError(t, c.db.GetContext(c.ctx, &outcome, `SELECT outcome FROM custom_erases WHERE host_id = ? ORDER BY id DESC LIMIT 1`, h.ID))
+		return outcome
+	}
+
+	// --- Erased, Windows set up again, the agent installed again ---
+
+	pc := device("pc-1")
+	accepted(pc, 3*time.Hour)
+	c.online(pc, false) // gone, as a device that erases itself is
+	require.NoError(t, customErasesSweep(c.ctx))
+	st := status(admin, pc)
+	assert.Equal(t, customEraseAccepted, st.Latest.Status)
+	assert.Empty(t, st.Latest.Outcome)
+
+	// (The fingerprint of an agent enrolment is the same worked out here and in the database.)
+	keyBefore := customEnrollmentFingerprint(c.host(pc))
+	require.Len(t, keyBefore, 64)
+	require.Equal(t, 1, c.count(`SELECT COUNT(*) FROM hosts h JOIN custom_erases e ON e.host_id = h.id
+WHERE h.id = ? AND SHA2(h.orbit_node_key, 256) = ? AND e.agent_key_sha256 = ?`, pc.ID, keyBefore, keyBefore))
+	// The agent alone has enrolled (osquery follows a moment later): not counted yet.
+	test.SetOrbitEnrollment(t, pc, c.ds)
+	customGroupsOnEnroll(c.ctx, pc.ID, "some-secret")
+	require.NotEqual(t, keyBefore, customEnrollmentFingerprint(c.host(pc)), "a new agent enrolment")
+	assert.Empty(t, status(admin, pc).Latest.Outcome)
+	// osquery enrolls: Fleet takes it for the record of the same hardware. No sweep has
+	// run since, and the marker is gone all the same.
+	c.enrollOsquery(pc)
+	c.online(pc, true)
+	st = status(observer, pc)
+	assert.Equal(t, customEraseAccepted, st.Latest.Status)
+	assert.Equal(t, customEraseReturned, st.Latest.Outcome, "known from the moment it enrolls")
+	assert.Empty(t, outcomeOnRecord(pc), "before it is written down")
+	require.ErrorAs(t, dismiss(admin, pc).Err, &conflict, "nothing to dismiss")
+	// It goes on reporting for days: it is never said not to have been erased.
+	for range 3 {
+		require.NoError(t, customErasesSweep(c.ctx))
+		c.exec(`UPDATE custom_erases SET accepted_at = accepted_at - INTERVAL 1 DAY WHERE host_id = ?`, pc.ID)
+		c.exec(`UPDATE hosts SET last_enrolled_at = last_enrolled_at - INTERVAL 1 DAY WHERE id = ?`, pc.ID)
+		c.online(pc, true)
+	}
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Equal(t, customEraseReturned, outcomeOnRecord(pc))
+	assert.Equal(t, customEraseReturned, status(admin, pc).Latest.Outcome)
+	assert.Zero(t, c.count(`SELECT COUNT(*) FROM custom_erases WHERE host_id = ? AND seen_again_at IS NOT NULL`, pc.ID))
+	assert.Empty(t, c.notifications(customNotifyEraseFailed, false))
+	assert.Zero(t, c.openCount())
+
+	// --- Seen once more before it is set up again (it slept through the minute), then erased and added back ---
+
+	slow := device("pc-2")
+	accepted(slow, time.Hour)
+	c.online(slow, true)
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Equal(t, 1, c.count(`SELECT COUNT(*) FROM custom_erases WHERE host_id = ? AND seen_again_at IS NOT NULL`, slow.ID))
+	c.exec(`UPDATE custom_erases SET seen_again_at = seen_again_at - INTERVAL 30 MINUTE WHERE host_id = ?`, slow.ID)
+	// Added back before the next look: the device reporting now is the new Windows.
+	c.enrollAfresh(slow)
+	c.online(slow, true)
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Equal(t, customEraseReturned, outcomeOnRecord(slow))
+	assert.Empty(t, c.notifications(customNotifyEraseFailed, false), "a device that was added back is never told as not erased")
+
+	// --- Put back as it was (a virtual machine's checkpoint, a disk image): the same agent reports on ---
+
+	vm := device("vm-1")
+	accepted(vm, time.Hour)
+	// osquery alone asks Fleet for a new key of its own (its database was reset, say). The
+	// agent is still the enrolment the erase was for: this is not a device that came back.
+	c.enrollOsquery(vm)
+	assert.Empty(t, status(admin, vm).Latest.Outcome)
+	c.online(vm, true)
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Empty(t, status(admin, vm).Latest.Outcome, "one sighting is not a verdict")
+	assert.Empty(t, outcomeOnRecord(vm))
+	require.ErrorAs(t, dismiss(admin, vm).Err, &conflict, "an erase that may still be under way cannot be waved away")
+	c.exec(`UPDATE custom_erases SET seen_again_at = seen_again_at - INTERVAL 30 MINUTE WHERE host_id = ?`, vm.ID)
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Equal(t, customEraseStillThere, status(admin, vm).Latest.Outcome)
+	told := c.notifications(customNotifyEraseFailed, true)
+	require.Len(t, told, 1)
+	assert.Contains(t, told[0], "with the same agent as before")
+	assert.Contains(t, told[0], "or it was put back as it was (from a backup or a virtual machine checkpoint)")
+	assert.Contains(t, told[0], "an admin can erase it again, or dismiss this")
+	// And osquery enrolling by itself afterwards does not make that go away.
+	c.enrollOsquery(vm)
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Equal(t, customEraseStillThere, status(admin, vm).Latest.Outcome)
+	assert.Equal(t, customEraseStillThere, outcomeOnRecord(vm))
+	assert.Equal(t, 1, c.openCount())
+
+	// Only admins dismiss, as only admins erase.
+	require.ErrorAs(t, dismiss(maintainer, vm).Err, &denied)
+	require.ErrorAs(t, dismiss(observer, vm).Err, &denied)
+	assert.Equal(t, customEraseStillThere, outcomeOnRecord(vm))
+	assert.Equal(t, 1, c.openCount())
+
+	st = dismiss(admin, vm)
+	require.NoError(t, st.Err)
+	assert.Equal(t, customEraseAccepted, st.Latest.Status)
+	assert.Equal(t, customEraseDismissed, st.Latest.Outcome)
+	assert.Zero(t, c.openCount(), "the open entry is closed")
+	assert.Equal(t, 1, c.count(`SELECT COUNT(*) FROM custom_notifications WHERE type = ? AND host_id = ? AND closed_by = ?`,
+		customNotifyEraseFailed, vm.ID, c.admin.Email), "in the name of who dismissed it")
+	record := c.notifications(customNotifyEraseDismissed, false)
+	require.Len(t, record, 1)
+	assert.Contains(t, record[0], `vm-1||"Erase did not go through" was dismissed for this device. It had accepted an erase on `)
+	assert.Equal(t, 1, c.count(`SELECT COUNT(*) FROM custom_notifications WHERE type = ? AND actor = ? AND open_key IS NULL AND closed_at IS NULL`,
+		customNotifyEraseDismissed, c.admin.Email), "a record of who did it, with nothing to do")
+	assert.False(t, customNotificationNeedsAttention(customNotifyEraseDismissed))
+	// Once.
+	require.ErrorAs(t, dismiss(admin, vm).Err, &conflict)
+	assert.Len(t, c.notifications(customNotifyEraseDismissed, false), 1)
+	// It goes on reporting: nothing comes back.
+	for range 2 {
+		c.exec(`UPDATE custom_erases SET accepted_at = accepted_at - INTERVAL 1 DAY, seen_again_at = seen_again_at - INTERVAL 1 DAY WHERE host_id = ?`, vm.ID)
+		c.online(vm, true)
+		require.NoError(t, customErasesSweep(c.ctx))
+	}
+	assert.Equal(t, customEraseDismissed, status(admin, vm).Latest.Outcome)
+	assert.Len(t, c.notifications(customNotifyEraseFailed, false), 1)
+	assert.Zero(t, c.openCount())
+	// Should it enrol afresh after all, it is counted as back, like any other.
+	c.enrollAfresh(vm)
+	assert.Equal(t, customEraseReturned, status(admin, vm).Latest.Outcome)
+	require.NoError(t, customErasesSweep(c.ctx))
+	assert.Equal(t, customEraseReturned, outcomeOnRecord(vm))
+	assert.Zero(t, c.openCount())
+
+	// --- A notification that was marked as done on the Notifications page: dismissing still settles the device ---
+
+	done := device("vm-2")
+	accepted(done, time.Hour)
+	c.online(done, true)
+	require.NoError(t, customErasesSweep(c.ctx))
+	c.exec(`UPDATE custom_erases SET seen_again_at = seen_again_at - INTERVAL 30 MINUTE WHERE host_id = ?`, done.ID)
+	require.NoError(t, customErasesSweep(c.ctx))
+	require.Equal(t, 1, c.openCount())
+	c.exec(`UPDATE custom_notifications SET closed_at = NOW(6), closed_by = 'maintainer@example.com', open_key = NULL WHERE open_key = ?`, customEraseOpenKey(done.ID))
+	assert.Equal(t, customEraseStillThere, status(admin, done).Latest.Outcome, "the marker on the device's page is not the notification")
+	require.NoError(t, dismiss(admin, done).Err)
+	assert.Equal(t, customEraseDismissed, outcomeOnRecord(done))
+	assert.Equal(t, 1, c.count(`SELECT COUNT(*) FROM custom_notifications WHERE type = ? AND host_id = ? AND closed_by = 'maintainer@example.com'`,
+		customNotifyEraseFailed, done.ID), "who marked it as done stays on record")
+	assert.Equal(t, 1, c.count(`SELECT COUNT(*) FROM custom_notifications WHERE type = ? AND host_id = ? AND actor = ?`,
+		customNotifyEraseDismissed, done.ID, c.admin.Email))
+	// And it can be erased again afterwards.
+	erase(done)
+	assert.Equal(t, customErasePending, status(admin, done).Latest.Status)
+
+	// --- Erased again instead: the old entry is settled, and what the new request leads to is told afresh ---
+
+	again := device("vm-3")
+	accepted(again, time.Hour)
+	c.online(again, true)
+	require.NoError(t, customErasesSweep(c.ctx))
+	c.exec(`UPDATE custom_erases SET seen_again_at = seen_again_at - INTERVAL 30 MINUTE WHERE host_id = ?`, again.ID)
+	require.NoError(t, customErasesSweep(c.ctx))
+	require.Equal(t, 1, c.openCount())
+	erase(again)
+	assert.Zero(t, c.openCount(), "asking again settles the entry of the erase that did not go through")
+	c.report(again, c.onePending(again).ExecutionID, customTestEraseRefused(
+		"Drive C: has only 3.2 GB free, and Windows needs room there to set itself up again, so it was not erased. Free up at least 10 GB and ask again. Nothing was changed."), 1)
+	st = status(admin, again)
+	assert.Equal(t, customEraseFailed, st.Latest.Status)
+	assert.Contains(t, st.Latest.Detail, "has only 3.2 GB free")
+	open := c.notifications(customNotifyEraseFailed, true)
+	require.Len(t, open, 1)
+	assert.Contains(t, open[0], "has only 3.2 GB free", "the refusal has an entry of its own, with its reason")
+	require.ErrorAs(t, dismiss(admin, again).Err, &conflict, "the newest request is the refused one: nothing to dismiss")
+	c.exec(`UPDATE custom_notifications SET closed_at = NOW(6), closed_by = 'test', open_key = NULL WHERE open_key IS NOT NULL`)
+
+	// --- Nothing to dismiss where there is no erase, or one that is on its way ---
+
+	other := device("pc-3")
+	require.ErrorAs(t, dismiss(admin, other).Err, &conflict)
+	erase(other)
+	require.ErrorAs(t, dismiss(admin, other).Err, &conflict)
+	assert.Equal(t, customErasePending, status(admin, other).Latest.Status)
 }
