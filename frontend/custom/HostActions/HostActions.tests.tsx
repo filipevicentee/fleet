@@ -39,6 +39,23 @@ jest.mock("custom/EraseDevice", () => ({
   }) => <button onClick={onClick}>erase marker of host {hostId}</button>,
 }));
 
+jest.mock("custom/LockDevice", () => ({
+  __esModule: true,
+  default: ({ host, onExit }: { host: { id: number }; onExit: () => void }) => (
+    <div data-testid="lock-dialog">
+      Lock host {host.id}
+      <button onClick={onExit}>Close lock</button>
+    </div>
+  ),
+  LockStatusTag: ({
+    hostId,
+    onClick,
+  }: {
+    hostId: number;
+    onClick: () => void;
+  }) => <button onClick={onClick}>lock marker of host {hostId}</button>,
+}));
+
 const fleetOptions = (...values: string[]): IDropdownOption[] =>
   values.map((value) => ({ label: value, value, disabled: false }));
 const values = (options: IDropdownOption[]) => options.map((o) => o.value);
@@ -93,7 +110,7 @@ describe("host quick actions", () => {
     expect(off.every((o) => o.disabled)).toBe(true);
   });
 
-  it("adds Erase device last, for admins on Windows PCs only", () => {
+  it("adds Lock device and Erase device last, for admins on Windows PCs only", () => {
     const admin = fleetOptions("query", "runScript", "delete");
     addHostQuickActions(admin, "windows", true);
     expect(values(admin)).toEqual([
@@ -102,17 +119,69 @@ describe("host quick actions", () => {
       "customRestart",
       "customShutdown",
       "customChangePassword",
+      "customLockDevice",
       "customEraseDevice",
       "delete",
     ]);
-    expect(admin[5].label).toBe("Erase device");
+    expect(admin[5].label).toBe("Lock device");
+    expect(admin[6].label).toBe("Erase device");
 
     const maintainer = fleetOptions("query", "runScript", "delete");
     addHostQuickActions(maintainer, "windows", false);
+    expect(values(maintainer)).not.toContain("customLockDevice");
     expect(values(maintainer)).not.toContain("customEraseDevice");
     const mac = fleetOptions("query", "runScript", "delete");
     addHostQuickActions(mac, "darwin", true);
+    expect(values(mac)).not.toContain("customLockDevice");
     expect(values(mac)).not.toContain("customEraseDevice");
+  });
+
+  it("opens the Lock dialog from the dropdown and from the marker next to the name", async () => {
+    const fleetHandler = jest.fn();
+    const onChange = withHostQuickActions(fleetHandler);
+    const { user } = render(
+      <HostQuickActions host={{ ...host, platform: "windows" }} />
+    );
+    // The marker is there for Windows hosts (it shows itself only when there is a lock).
+    expect(
+      screen.getByRole("button", { name: "lock marker of host 7" })
+    ).toBeVisible();
+    act(() => onChange("customLockDevice"));
+    expect(fleetHandler).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("lock-dialog")).toHaveTextContent(
+      "Lock host 7"
+    );
+    await user.click(screen.getByRole("button", { name: "Close lock" }));
+    expect(screen.queryByTestId("lock-dialog")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "lock marker of host 7" })
+    );
+    expect(await screen.findByTestId("lock-dialog")).toBeVisible();
+  });
+
+  it("shows one dialog at a time: the one asked for last", async () => {
+    const onChange = withHostQuickActions(jest.fn());
+    const { user } = render(
+      <HostQuickActions host={{ ...host, platform: "windows" }} />
+    );
+    await user.click(
+      screen.getByRole("button", { name: "erase marker of host 7" })
+    );
+    expect(await screen.findByTestId("erase-dialog")).toBeVisible();
+    act(() => onChange("customLockDevice"));
+    expect(await screen.findByTestId("lock-dialog")).toBeVisible();
+    expect(screen.queryByTestId("erase-dialog")).not.toBeInTheDocument();
+    // Closing it leaves nothing behind that was open before.
+    await user.click(screen.getByRole("button", { name: "Close lock" }));
+    expect(screen.queryByTestId("lock-dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("erase-dialog")).not.toBeInTheDocument();
+    act(() => onChange("customChangePassword"));
+    expect(await screen.findByTestId("change-password-dialog")).toBeVisible();
+    act(() => onChange("customEraseDevice"));
+    expect(await screen.findByTestId("erase-dialog")).toBeVisible();
+    expect(
+      screen.queryByTestId("change-password-dialog")
+    ).not.toBeInTheDocument();
   });
 
   it("opens the Erase dialog from the dropdown and from the marker next to the name", async () => {

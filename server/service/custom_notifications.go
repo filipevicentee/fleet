@@ -52,6 +52,17 @@ const (
 	customNotifyEraseUnclear = "erase_unclear"
 	// A record: an admin dismissed "Erase did not go through" for a device.
 	customNotifyEraseDismissed = "erase_dismissed"
+	// Locking a device (custom_lock.go). Records: an admin asked for it, the device locked
+	// itself, the device was unlocked and starts by itself again. Needing attention: it
+	// was not locked, it did not say whether it was, it is locked but has not restarted,
+	// it was unlocked and the key someone read could not be replaced.
+	customNotifyLockRequested    = "lock_requested"
+	customNotifyLockDone         = "lock_done"
+	customNotifyLockLifted       = "lock_lifted"
+	customNotifyLockFailed       = "lock_failed"
+	customNotifyLockUnclear      = "lock_unclear"
+	customNotifyLockNotRestarted = "lock_not_restarted"
+	customNotifyLockKeyKept      = "lock_key_kept"
 
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
@@ -112,7 +123,8 @@ type customNotification struct {
 func customNotificationNeedsAttention(kind string) bool {
 	switch kind {
 	case customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
-		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear:
+		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
+		customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept:
 		return true
 	}
 	return false
@@ -307,6 +319,7 @@ func (customNotificationNotFound) IsClientError() bool { return true }
 var customAttentionTypes = []string{
 	customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
 	customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
+	customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
 }
 
 func customListNotificationsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
@@ -322,7 +335,8 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 	case "info":
 		where = `type IN ('` + customNotifyKeyShown + `', '` + customNotifyNewDevice + `', '` + customNotifyPasswordChanged +
 			`', '` + customNotifyPasswordShown + `', '` + customNotifyEraseRequested + `', '` + customNotifyEraseStarted +
-			`', '` + customNotifyEraseUnconfirmed + `', '` + customNotifyEraseDismissed + `')`
+			`', '` + customNotifyEraseUnconfirmed + `', '` + customNotifyEraseDismissed + `', '` + customNotifyLockRequested +
+			`', '` + customNotifyLockDone + `', '` + customNotifyLockLifted + `')`
 	case "closed":
 		where = `closed_at IS NOT NULL`
 	case "all":

@@ -6,6 +6,7 @@
 // Reuses the upstream `user-card` classes for layout.
 import classnames from "classnames";
 import { EraseKeyNote } from "custom/EraseDevice";
+import { isLockLive, LockKeyNote, useLockStatus } from "custom/LockDevice";
 import { RECOVERY_KEY_ARCHIVE_PATH } from "custom/Notifications/paths";
 import Quiet from "custom/Quiet";
 import React, { useContext, useEffect, useRef, useState } from "react";
@@ -118,6 +119,8 @@ const RecoveryKeyCardInner = ({ host, className }: IRecoveryKeyCardProps) => {
     refetchOnWindowFocus: false,
     refetchInterval: (data) => (data?.busy ? BUSY_REFRESH_MS : false),
   });
+  // CUSTOM: lock. The server refuses to replace the key of a device that is being locked.
+  const lockIsLive = isLockLive(useLockStatus(hostId, isWindows).data?.latest);
 
   // Never leave a key on screen, or in memory: drop it after a while, when the host
   // changes, and when the keys Fleet holds are no longer the ones that were fetched.
@@ -246,6 +249,13 @@ const RecoveryKeyCardInner = ({ host, className }: IRecoveryKeyCardProps) => {
         </>
       );
     }
+    let replaceNote = "Do this after the key was used or given to someone.";
+    if (lockIsLive) {
+      replaceNote =
+        "Not while this device is being locked from Fleet, or is locked: its key is replaced by itself once it has been unlocked.";
+    } else if (status.busy) {
+      replaceNote = "A BitLocker script is on its way to this device.";
+    }
     return (
       <>
         {keys.map((k) => (
@@ -255,6 +265,8 @@ const RecoveryKeyCardInner = ({ host, className }: IRecoveryKeyCardProps) => {
             password={passwordOf(k.recovery_key_id)}
           />
         ))}
+        {/* CUSTOM: lock. While the device is locked from Fleet, this key is what opens it. */}
+        <LockKeyNote hostId={hostId} className={`${ownClass}__note`} />
         {/* CUSTOM: erase. An erase after this key was stored may have made it useless. */}
         <EraseKeyNote
           hostId={hostId}
@@ -294,15 +306,11 @@ const RecoveryKeyCardInner = ({ host, className }: IRecoveryKeyCardProps) => {
               variant="secondary"
               size="small"
               onClick={() => setIsConfirmingReplace(true)}
-              disabled={status.busy || isStarting}
+              disabled={status.busy || isStarting || lockIsLive}
             >
               Replace key
             </Button>
-            <span className={`${ownClass}__note`}>
-              {status.busy
-                ? "A BitLocker script is on its way to this device."
-                : "Do this after the key was used or given to someone."}
-            </span>
+            <span className={`${ownClass}__note`}>{replaceNote}</span>
           </div>
         )}
       </>

@@ -25,6 +25,8 @@ if (-not $MountPoint) { $MountPoint = 'C:' }
 if (-not $NotePath) { $NotePath = 'HKLM:\SOFTWARE\FleetCustom\RecoveryKey' }
 # The agent's enrolment key. It changes when the device is enrolled afresh.
 if (-not $NodeKeyFile) { $NodeKeyFile = Join-Path $env:ProgramFiles 'Orbit\secret-orbit-node-key.txt' }
+# Where "Lock device" notes that it took the TPM protector off this drive (lock-device.ps1).
+if (-not $LockNotePath) { $LockNotePath = 'HKLM:\SOFTWARE\FleetCustom\Lock' }
 $EncryptionMethod = 'XtsAes256'
 $TpmProtectorTypes = @('Tpm', 'TpmPin', 'TpmStartupKey', 'TpmPinStartupKey')
 $EscrowCertificate = @'
@@ -55,6 +57,20 @@ function Get-Enrollment {
     } catch { return '' }
 }
 
+# True while this device was locked from Fleet and has not restarted since: the lock is
+# exactly that the drive has no TPM protector, and it only takes effect at a restart.
+# (Cannot tell when Windows started: taken for locked, the lock is left alone.)
+function Test-LockedFromFleet {
+    try { $noted = [string](Get-ItemProperty -Path $LockNotePath -Name 'LockedAt' -ErrorAction Stop).LockedAt } catch { return $false }
+    $lockedAt = [datetime]::MinValue
+    $utc = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    if (-not [datetime]::TryParse($noted, [Globalization.CultureInfo]::InvariantCulture, $utc, [ref]$lockedAt)) { return $false }
+    try {
+        if ($BootTimeProvider) { $boot = & $BootTimeProvider } else { $boot = (Get-CimInstance -ClassName 'Win32_OperatingSystem').LastBootUpTime }
+        return (([datetime]$boot).ToUniversalTime() -le $lockedAt)
+    } catch { return $true }
+}
+
 function New-RecoveryPassword {
     $before = @(Get-RecoveryPasswords | ForEach-Object { $_.KeyProtectorId })
     $null = Add-BitLockerKeyProtector -MountPoint $MountPoint -RecoveryPasswordProtector 3>$null
@@ -79,6 +95,9 @@ try {
         $null = Enable-BitLocker -MountPoint $MountPoint -EncryptionMethod $EncryptionMethod -TpmProtector -SkipHardwareTest 3>$null
     } elseif (-not ($vol.KeyProtector | Where-Object { $TpmProtectorTypes -contains $_.KeyProtectorType })) {
         # Already encrypted (e.g. Windows device encryption) without a TPM protector.
+        if (Test-LockedFromFleet) {
+            throw 'This device was locked from Fleet and has not restarted since. It stays locked: nothing was changed.'
+        }
         $null = Add-BitLockerKeyProtector -MountPoint $MountPoint -TpmProtector 3>$null
     }
 

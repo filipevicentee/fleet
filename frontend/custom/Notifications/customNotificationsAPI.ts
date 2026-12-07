@@ -16,7 +16,14 @@ export type CustomNotificationType =
   | "erase_not_stopped"
   | "erase_unconfirmed"
   | "erase_unclear"
-  | "erase_dismissed";
+  | "erase_dismissed"
+  | "lock_requested"
+  | "lock_done"
+  | "lock_lifted"
+  | "lock_failed"
+  | "lock_unclear"
+  | "lock_not_restarted"
+  | "lock_key_kept";
 
 export interface ICustomNotification {
   id: number;

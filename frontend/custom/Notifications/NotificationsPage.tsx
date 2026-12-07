@@ -63,6 +63,13 @@ export const TYPE_LABELS: Record<CustomNotificationType, string> = {
   erase_unconfirmed: "Erase not confirmed",
   erase_unclear: "Erase answer unclear",
   erase_dismissed: "Erase dismissed",
+  lock_requested: "Lock requested",
+  lock_done: "Device locked",
+  lock_lifted: "Device unlocked",
+  lock_failed: "Lock did not happen",
+  lock_unclear: "Lock answer unclear",
+  lock_not_restarted: "Locked, not restarted",
+  lock_key_kept: "Key not replaced",
 };
 
 const FILTERS: { value: CustomNotificationFilter; label: string }[] = [
@@ -163,6 +170,24 @@ export const NotificationText = ({ n }: { n: ICustomNotification }) => {
           for {device}
         </>
       );
+    case "lock_requested":
+      return (
+        <>
+          {n.actor || "Someone"} asked for {device} to be locked
+        </>
+      );
+    case "lock_done":
+      return <>{device} locked itself and asks for its recovery key</>;
+    case "lock_lifted":
+      return <>{device} starts by itself again</>;
+    case "lock_failed":
+      return <>{device} was not locked</>;
+    case "lock_unclear":
+      return <>{device} did not say whether it locked itself</>;
+    case "lock_not_restarted":
+      return <>{device} was locked but has not restarted</>;
+    case "lock_key_kept":
+      return <>{device} was unlocked, and its recovery key was not replaced</>;
     case "password_shown":
       return (
         <>

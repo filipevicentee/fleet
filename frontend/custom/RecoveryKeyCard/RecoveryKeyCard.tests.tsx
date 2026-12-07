@@ -1,5 +1,6 @@
 // CUSTOM: recoverykeys
 import { act, screen, waitFor } from "@testing-library/react";
+import customLockAPI from "custom/LockDevice/customLockAPI";
 import React from "react";
 
 import { createCustomRenderer } from "test/test-utils";
@@ -14,6 +15,19 @@ import RecoveryKeyCard, { AUTO_HIDE_MS } from "./RecoveryKeyCard";
 
 jest.mock("./customRecoveryKeyAPI");
 jest.mock("utilities/copy_text");
+jest.mock("custom/LockDevice/customLockAPI", () => ({
+  __esModule: true,
+  ...jest.requireActual("custom/LockDevice/customLockAPI"),
+  default: { status: jest.fn(), lock: jest.fn(), cancel: jest.fn() },
+}));
+const mockedLockAPI = customLockAPI as jest.Mocked<typeof customLockAPI>;
+const noLock = {
+  host_id: 7,
+  supported: true,
+  can_lock: true,
+  name: "PC-1",
+  latest: null,
+};
 
 const mockedAPI = customRecoveryKeyAPI as jest.Mocked<
   typeof customRecoveryKeyAPI
@@ -62,6 +76,7 @@ describe("RecoveryKeyCard", () => {
     });
     mockedAPI.run.mockResolvedValue({ execution_id: "e1" });
     mockedCopy.mockResolvedValue(undefined);
+    mockedLockAPI.status.mockResolvedValue(noLock);
   });
 
   it("renders nothing for a host that isn't Windows", () => {
@@ -194,6 +209,57 @@ describe("RecoveryKeyCard", () => {
     await user.click(buttons[buttons.length - 1]);
     await waitFor(() => expect(mockedAPI.run).toHaveBeenCalledWith(7, true));
     expect(mockedAPI.run).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer to replace the key of a device that is being locked or is locked", async () => {
+    const lock = {
+      id: 3,
+      status: "pending" as const,
+      requested_by: "it@example.com",
+      requested_at: "2026-12-07T10:00:00Z",
+    };
+    mockedLockAPI.status.mockResolvedValue({ ...noLock, latest: lock });
+    const first = renderAs("admin")(<RecoveryKeyCard host={host} />);
+    expect(
+      await screen.findByText(/Not while this device is being locked/)
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeDisabled();
+    // The key itself stays readable: it is what opens the device.
+    expect(screen.getByRole("button", { name: /Show key/ })).toBeEnabled();
+    first.unmount();
+
+    mockedLockAPI.status.mockResolvedValue({
+      ...noLock,
+      latest: {
+        ...lock,
+        status: "locked" as const,
+        locked_at: "2026-12-07T10:00:30Z",
+      },
+    });
+    const second = renderAs("admin")(<RecoveryKeyCard host={host} />);
+    expect(
+      await screen.findByText(/Not while this device is being locked/)
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Replace key" })).toBeDisabled();
+    second.unmount();
+
+    // Unlocked again: as before.
+    mockedLockAPI.status.mockResolvedValue({
+      ...noLock,
+      latest: {
+        ...lock,
+        status: "locked" as const,
+        locked_at: "2026-12-07T10:00:30Z",
+        unlocked_at: "2026-12-07T11:00:00Z",
+      },
+    });
+    renderAs("admin")(<RecoveryKeyCard host={host} />);
+    expect(
+      await screen.findByText(/Do this after the key was used/)
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Replace key" })).toBeEnabled()
+    );
   });
 
   it("offers to store a key when Fleet holds none", async () => {

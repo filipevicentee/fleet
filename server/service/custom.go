@@ -46,6 +46,7 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomAutomationRoutes(ue)
 	attachCustomPasswordRoutes(ue)
 	attachCustomEraseRoutes(ue)
+	attachCustomLockRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customAutomationTables...)
 	stmts = append(stmts, customPasswordTables...)
 	stmts = append(stmts, customEraseTables...)
+	stmts = append(stmts, customLockTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
@@ -215,6 +217,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("policy automation", customAutomationRun)
 	step("tidy up after password changes", customPasswordsSweep)
 	step("what became of erased devices", customErasesSweep)
+	step("locked devices", customLocksSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}
@@ -368,26 +371,40 @@ const customScriptResultTimeout = 30 * time.Second
 // (GetHostScript in orbit.go), right after the script was looked up: it gets what Fleet
 // found and returns what Fleet goes on with. Fleet keeps no record of a device fetching a
 // script; for an erase that is exactly what has to be known (see custom_erase.go), and a
-// withdrawn erase must not be handed over. Every other script passes through untouched,
-// without a database call. An erase is not handed out at all while our own code is not
-// running (the device asks again): nothing could record the fetch.
+// withdrawn erase must not be handed over. The same goes for a lock (custom_lock.go).
+// Every other script passes through untouched, without a database call. An erase or a
+// lock is not handed out at all while our own code is not running (the device asks
+// again): nothing could record the fetch.
 func customOnScriptFetch(ctx context.Context, hostID uint, script *fleet.HostScriptResult, err error) (*fleet.HostScriptResult, error) {
 	if err != nil || script == nil || script.HostID != hostID {
 		return script, err
 	}
-	nonce, ours := customEraseRequestID(script.ScriptContents)
-	if !ours {
-		return script, nil
+	nonce, erase := customEraseRequestID(script.ScriptContents)
+	lock := false
+	if !erase {
+		if nonce, lock = customLockRequestID(script.ScriptContents); !lock {
+			return script, nil
+		}
 	}
 	if script.ExitCode != nil {
-		// Fleet hands a script out again after its result is in. Not an erase: it is for
-		// one run, and that run was answered.
+		// Fleet hands a script out again after its result is in. Not an erase or a lock:
+		// it is for one run, and that run was answered.
+		if lock {
+			return nil, customEraseNotHandedOut(ctx, "this lock was answered already")
+		}
 		return nil, customEraseNotHandedOut(ctx, "this erase was answered already")
 	}
 	if !customCoreReady.Load() || customCore.db == nil || customCore.ds == nil {
+		if lock {
+			return nil, ctxerr.New(ctx, "locks are not handed out while Fleet's custom features are not running")
+		}
 		return nil, ctxerr.New(ctx, "erases are not handed out while Fleet's custom features are not running")
 	}
-	if err := customEraseOnScriptFetch(ctx, hostID, script.ExecutionID, nonce); err != nil {
+	onFetch := customEraseOnScriptFetch
+	if lock {
+		onFetch = customLockOnScriptFetch
+	}
+	if err := onFetch(ctx, hostID, script.ExecutionID, nonce); err != nil {
 		return nil, err
 	}
 	return script, nil

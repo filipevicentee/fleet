@@ -565,6 +565,13 @@ func customAutomationHandle(ctx context.Context, row customFailingRow, a customP
 	if !row.Online || !row.Fresh {
 		return nil
 	}
+	if script == customScriptBitLocker {
+		// A device that is being locked from Fleet, or is locked, is left alone: its drive
+		// has no TPM protector on purpose, and its key is replaced once it is unlocked.
+		if locked, err := customLockLive(ctx, row.HostID); err != nil || locked {
+			return err
+		}
+	}
 
 	host, err := customCore.ds.Host(ctx, row.HostID)
 	if err != nil {
@@ -577,6 +584,8 @@ func customAutomationHandle(ctx context.Context, row customFailingRow, a customP
 		return customAutomationNotifyFailing(ctx, row, a, "The fix could not be started: "+cannot.reason)
 	case err != nil:
 		return err
+	case run == nil:
+		return nil // asked to be locked in this very moment: left alone, like above
 	}
 	if row.Status == customStateNotified {
 		// "The fix could not be started" is no longer true; whatever comes next is news.
@@ -593,7 +602,8 @@ ON DUPLICATE KEY UPDATE attempts_used = attempts_used + 1, last_run_id = VALUES(
 
 // customAutomationStartRun queues the script, or joins a run of it that is already queued
 // or running on that device (for another policy that failed at the same check-in, or
-// started with a button).
+// started with a button). No run and no error: the BitLocker script, on a device that is
+// being locked from Fleet.
 func customAutomationStartRun(ctx context.Context, host *fleet.Host, script string, a customPolicyAutomation) (*customScriptRun, error) {
 	pending, err := customScriptRunPending(ctx, host.ID, script)
 	if err != nil {
@@ -615,6 +625,10 @@ func customAutomationStartRun(ctx context.Context, host *fleet.Host, script stri
 		}
 	}
 	job.Source, job.PolicyID, job.PolicyName = customRunByPolicy, &a.PolicyID, a.PolicyName
+	if script == customScriptBitLocker {
+		run, _, err := customQueueBitLockerUnlessLocked(ctx, job)
+		return run, err
+	}
 	return customQueueScript(ctx, job)
 }
 

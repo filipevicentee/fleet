@@ -671,6 +671,8 @@ func TestCustomBuiltinScriptsAreASCII(t *testing.T) {
 		"change-password.ps1":   customChangePasswordPS1,
 		"bitlocker-escrow.ps1":  customBitLockerEscrowPS1,
 		"bitlocker-confirm.ps1": customBitLockerConfirmPS1,
+		"lock-device.ps1":       customLockDevicePS1,
+		"lock-restore.ps1":      customLockRestorePS1,
 	} {
 		for i, r := range script {
 			if r > 126 || (r < 32 && r != '\n' && r != '\r' && r != '\t') {

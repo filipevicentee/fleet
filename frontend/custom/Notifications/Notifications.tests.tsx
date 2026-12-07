@@ -332,6 +332,100 @@ describe("NotificationsPage", () => {
     ).toBeVisible();
   });
 
+  it("says what became of a lock: asked for, done, unlocked, and what needs someone", async () => {
+    mockedAPI.list.mockResolvedValue({
+      notifications: [
+        entry(20, {
+          type: "lock_requested",
+          host_id: 10,
+          host_name: "PC-10",
+          actor: "it@example.com",
+          needs_attention: false,
+          open: false,
+        }),
+        entry(21, {
+          type: "lock_done",
+          host_id: 10,
+          host_name: "PC-10",
+          actor: "it@example.com",
+          detail:
+            "The device took the TPM key off its drive and restarts into the BitLocker recovery screen.",
+          needs_attention: false,
+          open: false,
+        }),
+        entry(22, {
+          type: "lock_lifted",
+          host_id: 10,
+          host_name: "PC-10",
+          detail:
+            "The device was unlocked with its recovery key and reported to Fleet again.",
+          needs_attention: false,
+          open: false,
+        }),
+        entry(23, {
+          type: "lock_failed",
+          host_id: 11,
+          host_name: "PC-11",
+          detail: "BitLocker protection is off on drive C:",
+        }),
+        entry(24, {
+          type: "lock_unclear",
+          host_id: 12,
+          host_name: "PC-12",
+          detail: "The device ran the lock and did not say.",
+        }),
+        entry(25, {
+          type: "lock_not_restarted",
+          host_id: 13,
+          host_name: "PC-13",
+          detail: "Fleet has asked it to restart again.",
+        }),
+        entry(26, {
+          type: "lock_key_kept",
+          host_id: 14,
+          host_name: "PC-14",
+          detail: "Someone has read this key.",
+        }),
+      ],
+      open_count: 4,
+    });
+    renderAs("admin")(page());
+    const row = (text: string) => screen.getByText(text).closest("tr");
+    await screen.findByText("Lock requested");
+    expect(row("Lock requested")).toHaveTextContent(
+      "it@example.com asked for PC-10 to be locked"
+    );
+    expect(row("Device locked")).toHaveTextContent(
+      "PC-10 locked itself and asks for its recovery key"
+    );
+    expect(row("Device unlocked")).toHaveTextContent(
+      "PC-10 starts by itself again"
+    );
+    expect(row("Lock did not happen")).toHaveTextContent(
+      "PC-11 was not locked"
+    );
+    expect(row("Lock did not happen")).toHaveTextContent(
+      "BitLocker protection is off on drive C:"
+    );
+    expect(row("Lock answer unclear")).toHaveTextContent(
+      "PC-12 did not say whether it locked itself"
+    );
+    expect(row("Locked, not restarted")).toHaveTextContent(
+      "PC-13 was locked but has not restarted"
+    );
+    expect(row("Key not replaced")).toHaveTextContent(
+      "PC-14 was unlocked, and its recovery key was not replaced"
+    );
+    expect(row("Key not replaced")).toHaveTextContent(
+      "Someone has read this key."
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Mark as done: Lock did not happen, PC-11",
+      })
+    ).toBeVisible();
+  });
+
   it("records who dismissed an erase that did not go through, with nothing to do", async () => {
     mockedAPI.list.mockResolvedValue({
       notifications: [

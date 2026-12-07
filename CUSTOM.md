@@ -103,6 +103,12 @@ screen is wrapped in (it renders nothing if it breaks).
 Reworked 2026-12-02. The BitLocker script is built into the server, and keys are kept in
 our own table instead of only in Fleet's script results. See `custom/bitlocker/README.md`.
 
+Since "Lock device" (2026-12-07, section "lock"): the BitLocker script is not queued for
+a device with a live lock (card buttons, policy automation, the key replacement after an
+unlock all go through `customQueueBitLockerUnlessLocked`), and `bitlocker-escrow.ps1`
+does not put a TPM protector back on a drive that was locked from Fleet and has not
+restarted since (`Test-LockedFromFleet`).
+
 How a key gets in, and why in these steps:
 
 1. The server queues `custom_scripts/bitlocker-escrow.ps1` on a device (a policy failed, or
@@ -203,6 +209,9 @@ device still fails afterwards. Our own engine on our own tables; Fleet's policy 
 
 - Only a failing answer starts anything. A script runs for a device that is online and
   reported its policies in the last 6 hours.
+- The built-in BitLocker script is not run on a device that is being locked from Fleet,
+  or is locked (section "lock"): nothing is counted or notified, the device is looked at
+  again when the lock is over.
 - After a run: wait until the script finished and the policy's waiting time is over, ask
   the device to report, and judge it on THAT report (`hosts.policy_updated_at` after the
   end of the waiting time; `policy_membership.updated_at` only changes when the answer
@@ -260,7 +269,9 @@ enrollment code), "Password changed" (written by the passwords feature when a de
 reports that it changed an account's password) and "Password shown" (every reading of such
 a password in Fleet). From the erase feature: "Erase requested" and "Erase started"
 (records), and "Erase did not happen" (needs attention: the device refused, or accepted
-and is still there).
+and is still there). From the lock feature: "Lock requested", "Device locked", "Device
+unlocked" (records), and "Lock did not happen", "Lock answer unclear", "Locked, not
+restarted", "Key not replaced" (need attention).
 
 Our files: `server/service/custom_notifications.go`, `custom_notifications_test.go`,
 `frontend/custom/Notifications/` (page with the tabs "Notifications" and "Automatic runs",
@@ -708,6 +719,181 @@ Custom endpoints:
 - `POST /api/latest/fleet/custom/hosts/{id}/erase/cancel` → withdraws an erase the device has not picked up; 409 "Too late" once it has (global admins)
 - `POST /api/latest/fleet/custom/hosts/{id}/erase/dismiss` → settles an accepted erase that is "still there" without asking for another; 409 in any other state (global admins)
 
+## Feature: lock ("Lock device" in the host's Actions dropdown)
+
+Windows only for now, and for global admins only, like "Erase device". The admin types the
+device's name, as Fleet shows it, to confirm; the server checks it too. The device then
+restarts into the BitLocker recovery screen, and only its recovery key (on the device's
+page in Fleet) gets it running again. Nothing on the device is removed.
+
+**No new hook in Fleet's files.** The backend goes through the shared entry points in
+`custom.go` (routes, tables, the loop's step, `customOnScriptResult`, `customOnScriptFetch`),
+the frontend through our own `HostQuickActions.tsx`, `RecoveryKeyCard.tsx` and the
+Notifications page.
+
+How: a built-in script (`server/service/custom_scripts/lock-device.ps1`), queued like our
+other scripts. NOT Fleet's MDM command for it (Fleet's free core refuses the lock command
+unless Premium, and its Windows lock script is in `ee/`). On the device the script:
+
+1. checks that this is still the agent enrolment the lock was asked for (`$AgentKeyHash`,
+   as for an erase);
+2. checks that the lock can be undone: drive C: is fully encrypted with protection on, no
+   new recovery key is on its way to Fleet (`PendingKeyId` in the BitLocker note), the key
+   Fleet names (`$KeyId`) is on the drive, and it is really the key Fleet holds: Fleet
+   sends a proof (`$KeyProof`, an HMAC-SHA256 of the request's one-time value, keyed with
+   the recovery password; `customLockKeyProof`), and the device makes the same from its
+   own recovery password. And that the lock would hold: the drive has a TPM key to take
+   off, and nothing else that opens it without Fleet's key (a password, a USB key, a
+   second recovery key). If anything is in the way, nothing is changed and the reason is
+   the script's result;
+3. takes the TPM key protectors off the drive (`Remove-BitLockerKeyProtector`; what
+   `manage-bde -forcerecovery` does), and judges by what is on the drive afterwards, not by
+   what the commands said;
+4. restarts the device 30 seconds after the script has ended, so that the agent can still
+   report: a one-time scheduled task (`FleetCustomLockRestart`, SYSTEM, also on battery),
+   which tells nobody. The task switches BitLocker's protection on again right before it
+   restarts (`cmd.exe /c manage-bde.exe -protectors -enable C: & shutdown.exe /r /f /t 0`):
+   a drive that something suspended in that half minute would start without asking for
+   any key. If no task can be set up, Windows' own countdown (`shutdown.exe /r /f /t 30`),
+   which shows its banner. The user's decision (2026-12-07): restart at once, no warning,
+   no tick box.
+
+Key protectors are looked through in loops, never piped to `Where-Object`: one of them
+holds the recovery password, and what is handed to a PowerShell command can end up in
+Windows' event log (module logging). A test asserts it.
+
+It leaves a note in the registry (`HKLM\SOFTWARE\FleetCustom\Lock`: `RequestId`, `LockedAt`,
+`KeyId`, `RestartAttempts`, later `LiftedRequestId`).
+
+**The one thing that must never happen is a device locked with a key Fleet cannot show.**
+So, on the server (`customLockKey`): a lock is only asked for when Fleet holds exactly one
+key for the device, the device has confirmed it, no BitLocker script is on its way, and
+this server can open the key at that moment. The same is checked again when the device
+first fetches the script (it may have been offline for weeks; the server may have been
+started without its escrow key since): if it no longer holds, the lock is withdrawn and
+IT is told. On the device: step 2. And while a lock is live (on its way, or the device is
+or may be locked), nothing of ours changes the key: the key card's buttons are refused
+(the card shows "Replace key" switched off with the reason, `isLockLive`; the server's
+refusal is what counts), policy automation does not run the built-in BitLocker script on that device, and the
+key replacement after an earlier unlock waits. All three queue the BitLocker script
+through `customQueueBitLockerUnlessLocked`, under the MySQL lock a lock request takes
+(`customLockMutex`), so that of a lock and a key change asked for in the same moment one
+sees the other. A lock is also refused while an erase is on its way.
+
+**Unlocking** needs nothing in Fleet: someone reads the key on the device's page and types
+it at the device. A second built-in script (`lock-restore.ps1`) is queued two minutes after
+the lock and waits in the device's queue until Windows runs again. It goes by the drive
+and the note:
+
+- a TPM protector is on the drive: nothing is locked; the note is taken away
+  (`FLEET-LOCK-LIFTED v1`, `tpm: was there`);
+- none, and the device has NOT restarted since `LockedAt` (the restart did not happen): the
+  lock has not taken effect, and is left alone. The restart is set again, at most three
+  times (`FLEET-LOCK-WAITING v1`);
+- none, and the device has restarted since (or there is no note, or Windows will not say
+  when it started): the TPM protector is put back (`Add-BitLockerKeyProtector
+  -TpmProtector`), the note and the task are taken away (`FLEET-LOCK-LIFTED v1`,
+  `tpm: put back`, and `note: this lock` when the note on the device was this request's).
+
+The BitLocker script got the same rule (`Test-LockedFromFleet` in `bitlocker-escrow.ps1`):
+it does not put a TPM protector back on a drive that was locked from Fleet and has not
+restarted since. After a lock that really was one is lifted, Fleet replaces the recovery
+key by itself (the built-in BitLocker script with "replace", up to 3 attempts 10 minutes
+apart), because someone has read the old one. "Really was one": the device said "done",
+or the follow-up says `tpm: put back` + `note: this lock` (a device that never got to
+say "done" but had taken the TPM key off). When the three attempts did not replace the
+key, IT is told ("Key not replaced", needs attention), and the entry closes by itself
+when the key is replaced after all ("Replace key" on the card).
+
+What Fleet says about a lock follows the rules of an erase (all in `custom_lock.go`):
+
+- **Picked up or withdrawn, never both** (`custom_locks.fetched_at`, set by
+  `customLockOnScriptFetch` through the `customOnScriptFetch` hook, which recognises the
+  script by its `$RequestId` and the words `FLEET-LOCK-DONE v1`: no other script of ours
+  may contain those words). A withdrawn or answered lock is never handed out, nor one for
+  another agent enrolment, nor any while our own code is not running.
+- **Only the device's own words count**: `FLEET-LOCK-DONE v1` (exit 0),
+  `FLEET-LOCK-NOT-DONE v1` (printed only while it is certain that this request has not
+  locked the device: nothing was changed), or neither. Neither is the status `unclear`
+  ("Lock not confirmed"): the device may be locked, Fleet says so, the key opens it either
+  way, and the follow-up script makes sure. The device's `restart:` word is one of five
+  known words; no other text of the device's is shown except the one-line script summary
+  (as for an erase: a device could write anything there, but only about itself, and the
+  status never goes by it).
+- **Picked up and silent** for ten minutes (`customLockNoAnswerAfter`; it most likely
+  restarted before it could answer): also `unclear`, and IT is told once
+  (`custom_locks.silent_at`, `customLocksSilent`). Nothing else changes: the lock stays
+  in the device's queue and is handed out again, so the device says what became of it
+  when it next reports (the script's second run answers "done" without restarting the
+  device again; had it never run, it locks the device then). To call such a lock off,
+  cancel its script in Fleet's activity list.
+- **Canceled in Fleet's activity list after the pick-up**, with no answer: `unclear`, IT is
+  told, the script is not handed out again, and the follow-up makes sure. A "done" that
+  arrives after the follow-up found nothing to do opens the lock again.
+- **An answer always counts**, also for a run that was canceled in Fleet's activity list
+  (`customScriptAnswerAlwaysCounts`: erase, lock, lock follow-up).
+- **A request is never lost half-way**: it is on record before its script is queued, and a
+  request without a script run two minutes later is withdrawn and IT is told.
+- A second run of the same request (its answer did not reach Fleet) says "done" again and
+  only restarts the device again if it has not restarted since.
+
+Not final, unlike an erase, so less is at stake when something is missed: a device that is
+locked without Fleet knowing shows the recovery screen, and its key is on its page.
+
+Known and accepted (from the reviews of 2026-12-07):
+
+- Fleet takes "no TPM key, and restarted since the lock" for "someone typed the recovery
+  key". Not true if BitLocker was suspended at that restart (an update that suspends it
+  in the half minute before the restart is caught by the task; one that does so later,
+  on a device whose restart did not happen, is not). To be tightened once it is known
+  which event Windows logs for an unlock with the recovery key (check in the test VM).
+- The restart is missed if the device goes to sleep or loses power in that half minute
+  (the task is not run "as soon as possible after a missed start", on purpose: it would
+  come when someone has just typed the key). The follow-up sets it again when the device
+  next reports, three times at most; a device that does not report keeps running until
+  its next restart, and asks for the key then.
+- With Windows' Fast Startup, shutting down and switching on does not count as a restart
+  for `LastBootUpTime`; in the rare case "the restart could not be set AND the user shut
+  the device down", the recovery key may be asked for twice.
+- A device with TPM+PIN has a plain TPM key after it was unlocked (none in our fleet).
+- Whoever is an administrator on the device can put the TPM protector back by hand once
+  Windows runs (they had to type the key to get there).
+- `bitlocker-escrow.ps1` still pipes key protectors to `Where-Object`. Whether module
+  logging then writes the recovery password to the event log depends on how Windows
+  prints such an object: check once in the test VM with module logging on.
+
+Our files: `server/service/custom_lock.go`, `custom_lock_test.go`,
+`custom_lock_mysql_test.go`, `server/service/custom_scripts/lock-device.ps1`,
+`lock-restore.ps1`; `frontend/custom/LockDevice/` (dialog, the marker next to the host's
+name, the note under the BitLocker key, API client, styles, Jest tests).
+
+Changes in our own older files: `custom.go` (routes, table, loop step, the fetch hook
+tells a lock from an erase), `custom_scripts.go` (two built-in scripts, never offered to
+policies; the result hook), `custom_notifications.go` (six types), `custom_recovery_keys.go`
+and `custom_automation.go` (see above), `bitlocker-escrow.ps1` (see above),
+`HostQuickActions.tsx` ("Lock device" before "Erase device", for the same people and
+devices; one dialog at a time), `RecoveryKeyCard.tsx`, the Notifications page.
+
+The tests run all three scripts in real Windows PowerShell against a pretend drive
+(`TestCustomLockScriptsInPowerShell`). What keeps a test run from locking or restarting the
+machine it runs on: every BitLocker and TPM command is a stand-in; the restart and the
+clock are script parameters (a variable of the same name cannot take their place); the
+harness refuses in a shell with administrator rights; the scripts' own lock for test runs
+(`FLEET_CUSTOM_TEST_RUN`) comes before anything that restarts
+(`TestCustomLockScriptsNeverRestartInATest`); and the commands that set up a task are
+stand-ins that do NOT fail, so that a script which got that far cannot go on to its
+fallback, `shutdown.exe` (which needs no administrator rights). Keep it that way.
+
+Custom table: `custom_locks (id, host_id, host_name, nonce UNIQUE, agent_key_sha256, recovery_key_id, user_id, user_email, requested_at, canceled_at, canceled_by, fetched_at, locked_at, refused_at, unclear_at, silent_at, restart, told_at, restore_run_id, restore_attempts, restore_next_at, waiting_at, lifted_at, replace_attempts, replace_tried_at, replace_told_at, key_replaced_at)`. A request's script run is found in `custom_script_runs` by the one-time value they share.
+
+Notification types: `lock_requested`, `lock_done`, `lock_lifted` (records); `lock_failed`, `lock_unclear`, `lock_not_restarted`, `lock_key_kept` (need attention).
+
+Custom endpoints:
+
+- `GET /api/latest/fleet/custom/hosts/{id}/lock` → `{host_id, supported, can_lock, name, serial, key_problem, latest}`; `latest.status` is `pending`, `locked`, `failed`, `canceled` or `unclear`, with `picked_up_at`, `locked_at`, `unlocked_at`, `not_restarted`, `can_withdraw`, `recovery_key_id` and the server's own words in `detail`; `key_problem` (for who may lock) says why the device cannot be locked now (whoever may see the host)
+- `POST /api/latest/fleet/custom/hosts/{id}/lock` `{confirm}` → queues the lock; `confirm` must be the device's name (global admins; 409 while one is live or an erase is on its way)
+- `POST /api/latest/fleet/custom/hosts/{id}/lock/cancel` → withdraws a lock the device has not picked up; 409 "Too late" once it has (global admins)
+
 ## Feature: hostactions (Restart and Shut down in the host's Actions dropdown)
 
 Two entries in the host page's Actions dropdown, right after Fleet's "Run script" and only
@@ -726,7 +912,7 @@ Our files:
 | File | Hook | Purpose |
 |------|------|---------|
 | `frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx` | `// CUSTOM: hostactions` + `import { addHostQuickActions, withHostQuickActions } from "custom/HostActions";` | Import |
-| same file | `addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions` (right after `generateHostActionOptions({...});`, before the groups line) | Adds the entries: Restart, Shut down, and on Windows "Change password" and, for admins (`isGlobalAdmin`), "Erase device" |
+| same file | `addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions` (right after `generateHostActionOptions({...});`, before the groups line) | Adds the entries: Restart, Shut down, and on Windows "Change password" and, for admins (`isGlobalAdmin`), "Lock device" and "Erase device" |
 | same file | `onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions` (shared with groups) | Our entries open our dialog; every other one goes on to Fleet |
 | `frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx` | `// CUSTOM: hostactions` + `import { HostQuickActions } from "custom/HostActions";` | Import |
 | same file | `{/* CUSTOM: hostactions */}` + `<HostQuickActions host={summaryData} deviceUser={deviceUser} />` (after `<HostGroupPicker`) | Holds the confirmation dialog |

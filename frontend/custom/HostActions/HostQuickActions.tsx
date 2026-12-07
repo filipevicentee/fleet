@@ -5,10 +5,12 @@
 // "Change password" (CUSTOM: passwords, Windows for now) is added the same way and opens
 // its own dialog, custom/ChangePassword. So is "Erase device" (CUSTOM: erase, Windows for
 // now, admins only), custom/EraseDevice, which also puts a marker next to the host's name
-// while an erase is on its way or was accepted.
+// while an erase is on its way or was accepted; and "Lock device" (CUSTOM: lock, the same
+// people and devices), custom/LockDevice, with its marker while a device is locked.
 import ChangePasswordModal from "custom/ChangePassword";
 import EraseDeviceModal, { EraseStatusTag } from "custom/EraseDevice";
-import React, { useEffect, useState } from "react";
+import LockDeviceModal, { LockStatusTag } from "custom/LockDevice";
+import React, { useCallback, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "react-query";
 
 import Button from "components/buttons/Button";
@@ -53,6 +55,8 @@ const CHANGE_PASSWORD = "customChangePassword";
 const PASSWORD_PLATFORMS = ["windows"];
 const ERASE_DEVICE = "customEraseDevice";
 const ERASE_PLATFORMS = ["windows"];
+const LOCK_DEVICE = "customLockDevice";
+const LOCK_PLATFORMS = ["windows"];
 
 const dialogListeners = new Set<(value: string) => void>();
 
@@ -81,6 +85,10 @@ export const addHostQuickActions = (
       disabled,
     });
   }
+  // Keeping someone out of their device: admins only.
+  if (isGlobalAdmin && LOCK_PLATFORMS.includes(hostPlatform)) {
+    entries.push({ label: "Lock device", value: LOCK_DEVICE, disabled });
+  }
   // The one action that destroys what is on a device: admins only.
   if (isGlobalAdmin && ERASE_PLATFORMS.includes(hostPlatform)) {
     entries.push({ label: "Erase device", value: ERASE_DEVICE, disabled });
@@ -95,6 +103,7 @@ export const withHostQuickActions = (onSelect: (value: string) => void) => (
   if (
     value in QUICK_ACTIONS ||
     value === CHANGE_PASSWORD ||
+    value === LOCK_DEVICE ||
     value === ERASE_DEVICE
   ) {
     dialogListeners.forEach((l) => l(value));
@@ -128,21 +137,25 @@ const HostQuickActionsInner = ({
   const [picked, setPicked] = useState<IQuickAction | null>(null);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [isErasing, setIsErasing] = useState(false);
+  const [isLocking, setIsLocking] = useState(false);
   const hostId = host?.id;
   const enabled = !deviceUser && !!hostId;
 
+  // One dialog at a time: whatever was open makes way for the one asked for.
+  const open = useCallback((value: string) => {
+    setIsChangingPassword(value === CHANGE_PASSWORD);
+    setIsErasing(value === ERASE_DEVICE);
+    setIsLocking(value === LOCK_DEVICE);
+    setPicked(QUICK_ACTIONS[value] ?? null);
+  }, []);
+
   useEffect(() => {
     if (!enabled) return undefined;
-    const open = (value: string) => {
-      if (value === CHANGE_PASSWORD) setIsChangingPassword(true);
-      else if (value === ERASE_DEVICE) setIsErasing(true);
-      else setPicked(QUICK_ACTIONS[value] ?? null);
-    };
     dialogListeners.add(open);
     return () => {
       dialogListeners.delete(open);
     };
-  }, [enabled]);
+  }, [enabled, open]);
 
   const name = host?.display_name || "This device";
   const { mutate: run, isLoading } = useMutation(
@@ -168,11 +181,25 @@ const HostQuickActionsInner = ({
 
   // Next to the host's name while an erase is on its way or was accepted; a click shows it.
   const eraseTag = ERASE_PLATFORMS.includes(host.platform ?? "") ? (
-    <EraseStatusTag hostId={hostId} onClick={() => setIsErasing(true)} />
+    <EraseStatusTag hostId={hostId} onClick={() => open(ERASE_DEVICE)} />
+  ) : null;
+
+  // The same for a lock: while it is on its way, and while the device is locked.
+  const lockTag = LOCK_PLATFORMS.includes(host.platform ?? "") ? (
+    <LockStatusTag hostId={hostId} onClick={() => open(LOCK_DEVICE)} />
   ) : null;
 
   const close = () => setPicked(null);
   const renderDialog = () => {
+    if (isLocking) {
+      return (
+        <LockDeviceModal
+          key={hostId}
+          host={host}
+          onExit={() => setIsLocking(false)}
+        />
+      );
+    }
     if (isErasing) {
       return (
         <EraseDeviceModal
@@ -224,6 +251,7 @@ const HostQuickActionsInner = ({
 
   return (
     <>
+      {lockTag}
       {eraseTag}
       {renderDialog()}
     </>

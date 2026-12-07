@@ -787,6 +787,13 @@ func customRunRecoveryKeyScriptEndpoint(ctx context.Context, request interface{}
 	if host.Platform != "windows" {
 		return customRunRecoveryKeyScriptResponse{Err: fleet.NewInvalidArgumentError("id", "BitLocker is only for Windows devices")}, nil
 	}
+	// Not while the device is being locked, or is locked: its key is what opens it, and
+	// is replaced by itself once it is unlocked (custom_lock.go).
+	if locked, err := customLockLive(ctx, host.ID); err != nil {
+		return customRunRecoveryKeyScriptResponse{Err: err}, nil
+	} else if locked {
+		return customRunRecoveryKeyScriptResponse{Err: &fleet.ConflictError{Message: customLockedKeyMessage}}, nil
+	}
 	// One at a time: two key changes under way at once would trip over each other.
 	if busy, err := customBitLockerScriptPending(ctx, host.ID); err != nil {
 		return customRunRecoveryKeyScriptResponse{Err: err}, nil
@@ -800,9 +807,12 @@ func customRunRecoveryKeyScriptEndpoint(ctx context.Context, request interface{}
 		return customRunRecoveryKeyScriptResponse{Err: customScriptUserError(err)}, nil
 	}
 	job.Source, job.User = customRunByUser, vc.User
-	run, err := customQueueScript(ctx, job)
+	run, locked, err := customQueueBitLockerUnlessLocked(ctx, job)
 	if err != nil {
 		return customRunRecoveryKeyScriptResponse{Err: customScriptUserError(err)}, nil
+	}
+	if locked {
+		return customRunRecoveryKeyScriptResponse{Err: &fleet.ConflictError{Message: customLockedKeyMessage}}, nil
 	}
 	return customRunRecoveryKeyScriptResponse{ExecutionID: run.ExecutionID}, nil
 }

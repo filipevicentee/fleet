@@ -1,0 +1,60 @@
+// CUSTOM: lock. The "Lock device" dialog of a host, and its marker next to the host's name.
+.custom-lock {
+  &__form,
+  &__result {
+    @include vertical-form-layout;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  &__points {
+    margin: 0;
+    padding-left: $pad-large;
+    // Fleet's form layout stretches its children: without this the indent is added on
+    // top of the full width and the text runs past the dialog's edge.
+    box-sizing: border-box;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: $pad-small;
+  }
+
+  ol.custom-lock__points {
+    margin-top: $pad-small;
+  }
+
+  &__key-id {
+    font-family: "SourceCodePro", $monospace;
+    font-size: $x-small;
+    white-space: nowrap;
+  }
+
+  &__help {
+    color: $ui-fleet-black-75;
+    font-size: $x-small;
+  }
+
+  &__waiting {
+    display: flex;
+    align-items: center;
+    gap: $pad-medium;
+
+    // Fleet's spinner brings a page's worth of space with it.
+    .loading-spinner {
+      margin: 0;
+      padding: 0;
+    }
+  }
+
+  // The marker next to the host's name is Fleet's own device status tag (same classes);
+  // here it is also something to click.
+  &__tag-button {
+    align-self: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+  }
+}
