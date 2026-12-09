@@ -76,6 +76,8 @@ var customBuiltinScripts = map[string]customBuiltinScript{
 	customScriptEraseDevice:      {Name: "Erase device", Platform: "windows"},
 	customScriptLockDevice:       {Name: "Lock device", Platform: "windows"},
 	customScriptLockRestore:      {Name: "Lock device: put the automatic start back", Platform: "windows"},
+	customScriptInstallApp:       {Name: "Install app", Platform: "windows"},
+	customScriptInstallAppMac:    {Name: "Install app", Platform: "darwin"},
 }
 
 var customScriptRunTables = []string{`
@@ -246,6 +248,10 @@ type customScriptJob struct {
 	PolicyID   *uint
 	PolicyName string
 	User       *fleet.User
+	// Email names who asked when no Fleet user did (the person at the device).
+	Email string
+	// Subject is added to the script's name in our record: which app an install is for.
+	Subject string
 }
 
 // customHostCanRunScripts mirrors the checks of Fleet's own "Run script".
@@ -313,6 +319,11 @@ func customQueueScript(ctx context.Context, job customScriptJob) (*customScriptR
 	var email string
 	if job.User != nil {
 		payload.UserID, email = &job.User.ID, job.User.Email
+	} else if job.Email != "" {
+		email = customCleanText(job.Email, 255)
+	}
+	if job.Subject != "" {
+		name += ": " + job.Subject
 	}
 
 	queued, err := ds.NewHostScriptExecutionRequest(ctx, payload)
@@ -474,13 +485,18 @@ func customScriptRunHandle(ctx context.Context, run *customScriptRun, output str
 	if err := customLockOnScriptResult(ctx, run, output); err != nil {
 		return err
 	}
+	if err := customAppInstallsOnScriptResult(ctx, run, output); err != nil {
+		return err
+	}
 	key := customScriptOpenKey(run.HostID, run.Script)
 	switch {
+	case customIsAppInstallScript(run.Script):
+		// A failed install has its own entry ("App install failed").
 	case exitCode == 0:
 		if err := customNotifyResolved(ctx, key); err != nil {
 			return err
 		}
-	case run.Source != customRunByUser:
+	case run.Source != customRunByUser && run.Source != customRunByDevice:
 		// Nobody is watching a run the server started by itself.
 		if _, err := customNotify(ctx, customNotification{
 			Type: customNotifyScriptFailed, HostID: run.HostID, PolicyID: run.PolicyID, PolicyName: run.PolicyName,

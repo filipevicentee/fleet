@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -48,6 +49,7 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomEraseRoutes(ue)
 	attachCustomLockRoutes(ue)
 	attachCustomBuiltinPolicyRoutes(ue)
+	attachCustomAppCatalogRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -82,6 +84,7 @@ func InitCustomCore(ctx context.Context, ds fleet.Datastore, dbConns *common_mys
 	customCore.logger = logger
 
 	activity_api.CustomActivityOverlay = customActivityOverlay
+	InitCustomAppCatalog(ctx)
 
 	if err := customCoreEnsureTables(ctx); err != nil {
 		logger.ErrorContext(ctx, "custom core: create tables", "err", err)
@@ -107,12 +110,13 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customEraseTables...)
 	stmts = append(stmts, customLockTables...)
 	stmts = append(stmts, customBuiltinPolicyTables...)
+	stmts = append(stmts, customAppCatalogTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
 		}
 	}
-	return customCoreEnsureColumns(ctx, customPasswordColumns)
+	return customCoreEnsureColumns(ctx, slices.Concat(customPasswordColumns, customNotificationColumns))
 }
 
 // customColumn is a column that was added to one of our tables after the table first
@@ -221,6 +225,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("what became of erased devices", customErasesSweep)
 	step("locked devices", customLocksSweep)
 	step("built-in policies as written", customBuiltinPoliciesSweep)
+	step("app installs nobody answered", customAppInstallsSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}

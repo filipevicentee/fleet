@@ -325,6 +325,16 @@ const LazyCustomBuiltinPoliciesPage = lazyPage(
       /* webpackChunkName: "custom-builtin-policies" */ "custom/BuiltinPolicies/BuiltinPoliciesPage"
     )
 );
+// CUSTOM: appcatalog
+const LazyCustomAppCatalogPage = lazyPage(
+  () => import(/* webpackChunkName: "custom-app-catalog" */ "custom/AppCatalog")
+);
+const LazyCustomDeviceAppsPage = lazyPage(
+  () =>
+    import(
+      /* webpackChunkName: "custom-device-apps" */ "custom/AppCatalog/DeviceAppsPage"
+    )
+);
 // CUSTOM: groups
 const LazyCustomGroupsPage = lazyPage(
   () => import(/* webpackChunkName: "custom-groups" */ "custom/Groups")
@@ -655,6 +665,8 @@ const routes = (
             <Redirect from="teams/:team_id/users" to="fleets" />
             <Redirect from="teams/:team_id/options" to="fleets" />
           </Route>
+          {/* CUSTOM: appcatalog */}
+          <Route path="app-catalog" component={LazyCustomAppCatalogPage} />
           {/* CUSTOM: groups */}
           <Route path="groups" component={LazyCustomGroupsPage} />
           <Route path="groups/:group_id" component={LazyCustomGroupsPage} />
@@ -880,6 +892,11 @@ const routes = (
         <Route
           path=":device_auth_token/notifications/:notification_uuid"
           component={DeviceNotificationPage}
+        />
+        {/* CUSTOM: appcatalog */}
+        <Route
+          path=":device_auth_token/apps"
+          component={LazyCustomDeviceAppsPage}
         />
         <Route path="sso-error" component={DeviceUserSSOErrorPage} />
         <Route component={LazyDeviceUserPage}>

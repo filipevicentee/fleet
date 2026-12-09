@@ -335,6 +335,8 @@ func attachFleetAPIRoutes(r *mux.Router, svc fleet.Service, config config.FleetC
 	ue.HandlerRegistry = registry
 	attachCustomRoutes(ue) // CUSTOM: core
 
+	attachCustomUploadRoutes(ue.SkipRequestBodySizeLimit().WithHTTPPreAuth(customUploadPreAuth(svc, logger))) // CUSTOM: core
+
 	ue.POST("/api/_version_/fleet/trigger", triggerEndpoint, triggerRequest{})
 
 	ue.GET("/api/_version_/fleet/me", meEndpoint, getMeRequest{})
@@ -1005,6 +1007,7 @@ func attachFleetAPIRoutes(r *mux.Router, svc fleet.Service, config config.FleetC
 
 	// Device-authenticated endpoints.
 	de := newDeviceAuthenticatedEndpointer(svc, logger, opts, r, apiVersions...)
+	attachCustomDeviceRoutes(de.WithCustomMiddleware(errorLimiter)) // CUSTOM: core
 	de.WithCustomMiddleware(errorLimiter).GET("/api/_version_/fleet/device/{token}", getDeviceHostEndpoint, getDeviceHostRequest{})
 	de.WithCustomMiddleware(errorLimiter).POST("/api/_version_/fleet/device/{token}/refetch", refetchDeviceHostEndpoint, refetchDeviceHostRequest{})
 	// Deprecated: Device mapping data is now included in host details endpoint
@@ -1142,6 +1145,7 @@ func attachFleetAPIRoutes(r *mux.Router, svc fleet.Service, config config.FleetC
 
 	// orbit authenticated endpoints
 	oe := newOrbitAuthenticatedEndpointer(svc, logger, opts, r, apiVersions...)
+	attachCustomOrbitRoutes(oe) // CUSTOM: core
 	oe.POST("/api/fleet/orbit/device_token", setOrUpdateDeviceTokenEndpoint, fleet.SetOrUpdateDeviceTokenRequest{})
 	oe.POST("/api/fleet/orbit/config", getOrbitConfigEndpoint, fleet.OrbitGetConfigRequest{})
 	// using POST to get a script execution request since all authenticated orbit

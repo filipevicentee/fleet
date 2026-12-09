@@ -6,6 +6,7 @@
 // Fleet ran on a device by itself or from one of our buttons, and the one switch that
 // turns automatic runs off.
 
+import InstallOnDeviceModal from "custom/AppCatalog/InstallOnDeviceModal";
 import customAutomationAPI, {
   ICustomAutomationOverview,
 } from "custom/PolicyAutomation/customAutomationAPI";
@@ -70,6 +71,8 @@ export const TYPE_LABELS: Record<CustomNotificationType, string> = {
   lock_unclear: "Lock answer unclear",
   lock_not_restarted: "Locked, not restarted",
   lock_key_kept: "Key not replaced",
+  app_requested: "App requested",
+  app_install_failed: "App install failed",
 };
 
 const FILTERS: { value: CustomNotificationFilter; label: string }[] = [
@@ -79,6 +82,15 @@ const FILTERS: { value: CustomNotificationFilter; label: string }[] = [
   { value: "all", label: "All" },
 ];
 
+// "All types", then every kind there is, in the order of TYPE_LABELS.
+const TYPE_FILTERS: { value: CustomNotificationType | ""; label: string }[] = [
+  { value: "", label: "All types" },
+  ...(Object.keys(TYPE_LABELS) as CustomNotificationType[]).map((value) => ({
+    value,
+    label: TYPE_LABELS[value],
+  })),
+];
+
 const EMPTY: Record<
   CustomNotificationFilter,
   { header: string; info: string }
@@ -86,7 +98,7 @@ const EMPTY: Record<
   attention: {
     header: "Nothing needs attention",
     info:
-      "A device that fails a policy set to notify, a fix that did not help, a script that failed, a check that is not answering or an erase that did not happen shows up here.",
+      "A device that fails a policy set to notify, a fix that did not help, a script that failed, a check that is not answering, an erase that did not happen, an app someone asked for or an app that could not be installed shows up here.",
   },
   info: {
     header: "Nothing yet",
@@ -188,6 +200,21 @@ export const NotificationText = ({ n }: { n: ICustomNotification }) => {
       return <>{device} was locked but has not restarted</>;
     case "lock_key_kept":
       return <>{device} was unlocked, and its recovery key was not replaced</>;
+    case "app_requested":
+      // The app's name is the person's own text: plain text, never markup or a link.
+      return (
+        <>
+          {n.actor || "Someone"} at {device} asks for the app{" "}
+          <b>{n.subject || "(no name)"}</b>
+        </>
+      );
+    case "app_install_failed":
+      return (
+        <>
+          <b>{n.subject || "An app"}</b> could not be installed on {device}
+          {n.actor ? `, asked for by ${n.actor}` : ""}
+        </>
+      );
     case "password_shown":
       return (
         <>
@@ -205,14 +232,19 @@ export const NotificationText = ({ n }: { n: ICustomNotification }) => {
 const NotificationsTab = ({ canEdit }: { canEdit: boolean }) => {
   const queryClient = useQueryClient();
   const [show, setShow] = useState<CustomNotificationFilter>("attention");
+  const [type, setType] = useState<CustomNotificationType | "">("");
+  const [installFor, setInstallFor] = useState<ICustomNotification | null>(
+    null
+  );
 
   const { data, isLoading, isError } = useQuery<
     ICustomNotificationsResponse,
     Error
-  >(["custom-notifications", show], () => customNotificationsAPI.list(show), {
-    keepPreviousData: true,
-    refetchInterval: 60 * 1000,
-  });
+  >(
+    ["custom-notifications", show, type],
+    () => customNotificationsAPI.list(show, type),
+    { keepPreviousData: true, refetchInterval: 60 * 1000 }
+  );
 
   const { mutate: markDone, isLoading: isMarking } = useMutation(
     (id: number) => customNotificationsAPI.done(id),
@@ -271,6 +303,16 @@ const NotificationsTab = ({ canEdit }: { canEdit: boolean }) => {
                 {props.row.original.detail}
               </span>
             )}
+            {/* What a person typed at a device: shown as text to read and copy, never as
+            a link to click. */}
+            {props.row.original.link && (
+              <span
+                className={`${baseClass}__detail`}
+                title={props.row.original.link}
+              >
+                {props.row.original.link}
+              </span>
+            )}
           </div>
         ),
       },
@@ -284,17 +326,29 @@ const NotificationsTab = ({ canEdit }: { canEdit: boolean }) => {
           if (!n.needs_attention) return <TextCell value="For information" />;
           if (n.open) {
             return canEdit ? (
-              <Button
-                variant="secondary"
-                size="small"
-                ariaLabel={`Mark as done: ${TYPE_LABELS[n.type]}, ${
-                  n.host_name
-                }`}
-                onClick={() => markDone(n.id)}
-                disabled={isMarking}
-              >
-                Done
-              </Button>
+              <div className={`${baseClass}__buttons`}>
+                {n.type === "app_requested" && n.host_exists && (
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    ariaLabel={`Install on this device: ${n.host_name}`}
+                    onClick={() => setInstallFor(n)}
+                  >
+                    Install on this device
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="small"
+                  ariaLabel={`Mark as done: ${TYPE_LABELS[n.type]}, ${
+                    n.host_name
+                  }`}
+                  onClick={() => markDone(n.id)}
+                  disabled={isMarking}
+                >
+                  Done
+                </Button>
+              </div>
             ) : (
               <TextCell value="Open" />
             );
@@ -322,47 +376,83 @@ const NotificationsTab = ({ canEdit }: { canEdit: boolean }) => {
   const rows = isError ? [] : data?.notifications ?? [];
 
   return (
-    <TableContainer
-      className={`${baseClass}__table`}
-      isLoading={false}
-      columnConfigs={columns}
-      data={rows}
-      // Newest first, as the server sends them (Fleet's table would otherwise re-order).
-      defaultSortHeader="created_at"
-      defaultSortDirection="desc"
-      resultsTitle="notifications"
-      showMarkAllPages={false}
-      isAllPagesSelected={false}
-      isClientSidePagination
-      disableMultiRowSelect
-      disableHighlightOnHover
-      renderCount={() =>
-        rows.length ? (
-          <TableCount name="notifications" count={rows.length} />
-        ) : null
-      }
-      customControl={() => (
-        <DropdownWrapper
-          name="custom-notifications-show"
-          ariaLabel="Show"
-          className={`${baseClass}__filter`}
-          variant="table-filter"
-          value={show}
-          options={FILTERS}
-          onChange={(option) =>
-            setShow((option?.value as CustomNotificationFilter) ?? "attention")
-          }
+    <>
+      {installFor && (
+        <InstallOnDeviceModal
+          hostId={installFor.host_id}
+          hostName={installFor.host_name}
+          hostPlatform={installFor.host_platform}
+          requested={installFor.subject}
+          onExit={() => setInstallFor(null)}
+          onQueued={() => setInstallFor(null)}
         />
       )}
-      emptyComponent={() =>
-        // On an error the table stays, with its filter, so that the filter can be changed.
-        isError ? (
-          <DataError description="The notifications could not be loaded." />
-        ) : (
-          <EmptyState header={EMPTY[show].header} info={EMPTY[show].info} />
-        )
-      }
-    />
+      <TableContainer
+        className={`${baseClass}__table`}
+        isLoading={false}
+        columnConfigs={columns}
+        data={rows}
+        // Newest first, as the server sends them (Fleet's table would otherwise re-order).
+        defaultSortHeader="created_at"
+        defaultSortDirection="desc"
+        resultsTitle="notifications"
+        showMarkAllPages={false}
+        isAllPagesSelected={false}
+        isClientSidePagination
+        disableMultiRowSelect
+        disableHighlightOnHover
+        renderCount={() =>
+          rows.length ? (
+            <TableCount name="notifications" count={rows.length} />
+          ) : null
+        }
+        customControl={() => (
+          <div className={`${baseClass}__filters`}>
+            <DropdownWrapper
+              name="custom-notifications-show"
+              ariaLabel="Show"
+              className={`${baseClass}__filter`}
+              variant="table-filter"
+              value={show}
+              options={FILTERS}
+              onChange={(option) =>
+                setShow(
+                  (option?.value as CustomNotificationFilter) ?? "attention"
+                )
+              }
+            />
+            <DropdownWrapper
+              name="custom-notifications-type"
+              ariaLabel="Type"
+              className={`${baseClass}__type-filter`}
+              variant="table-filter"
+              value={type}
+              options={TYPE_FILTERS}
+              onChange={(option) =>
+                setType((option?.value as CustomNotificationType | "") ?? "")
+              }
+            />
+          </div>
+        )}
+        emptyComponent={() =>
+          // On an error the table stays, with its filter, so that the filter can be changed.
+          isError ? (
+            <DataError description="The notifications could not be loaded." />
+          ) : (
+            <EmptyState
+              header={type ? "Nothing of this type" : EMPTY[show].header}
+              info={
+                type
+                  ? `No "${TYPE_LABELS[type]}" entry under "${
+                      FILTERS.find((f) => f.value === show)?.label
+                    }".`
+                  : EMPTY[show].info
+              }
+            />
+          )
+        }
+      />
+    </>
   );
 };
 

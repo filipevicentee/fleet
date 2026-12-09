@@ -287,11 +287,11 @@ the open count in the top menu, API client, styles, Jest tests, `testHandlers.ts
 | `frontend/router/index.tsx` | `{/* CUSTOM: notifications */}` + the two `<Route>`s `notifications` and `notifications/runs` | `/notifications`, `/notifications/runs` |
 | `frontend/test/default-handlers.ts` | `// CUSTOM: notifications` + `import customNotificationHandlers from "custom/Notifications/testHandlers";` and `...customNotificationHandlers, // CUSTOM: notifications` | Default answers for our endpoints in Fleet's own Jest suites |
 
-Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, open_key, created_at, closed_at, closed_by)`.
+Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key, created_at, closed_at, closed_by)` (`subject` and `link` are the App catalog's: the app, and the web address typed with a request). From the appcatalog feature: "App requested" and "App install failed" (both need attention); an open "App requested" entry has "Install on this device" beside "Done" for admins and maintainers.
 
 Custom API endpoints:
 
-- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all` → the newest 500, and `open_count` (whoever may list hosts)
+- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all[&type=<kind>]` → the newest 500, and `open_count` (whoever may list hosts). `type` narrows to one kind (the second dropdown on the page, "All types" + every kind); it must be one of `customNotificationTypes` (422 otherwise) and is part of the query, so the 500 are of that kind and older entries are found. A NEW KIND goes in three places: the constants, `customNotificationTypes` (a test compares the two) and `TYPE_LABELS` in `NotificationsPage.tsx` (the same test checks it; the dropdown is built from it). No search box and no separate tab, on the user's decision
 - `GET /api/latest/fleet/custom/notifications/count` → `{open}` for the top menu
 - `POST /api/latest/fleet/custom/notifications/{id}/done` (policy write access: admin, maintainer)
 
@@ -1126,10 +1126,189 @@ Known limits:
   on, and a GitOps run that wants to delete only built-in policies fails with the refusal
   (we do not use GitOps for policies).
 
+## Feature: appcatalog (apps people install on their own device)
+
+IT keeps a list of apps on the Fleet server: each with the vendor's download link
+(tried first), an installer file kept on the server (the fallback), or both; at least one
+of the two. The person at a device
+opens "App catalog" from the tray icon, sees the apps for that device's group and
+platform, and installs one with a button: no administrator password, no approval. An app
+that is not on the list can be asked for ("Request an app"), which makes an "App
+requested" entry on the Notifications page.
+
+Our files: `server/service/custom_app_catalog.go` (the catalog: tables, upload, the admin
+page's endpoints), `custom_app_installs.go` (installs, the device's page, the download,
+requests), `custom_app_links.go` (download links: the server's check, add by link, remove a file),
+`custom_app_signer.go` (who signed a file), `custom_scripts/install-app.ps1`,
+`custom_scripts/install-app.sh`, their tests (`custom_app_catalog_test.go`,
+`custom_app_catalog_mysql_test.go`, `custom_app_links_mysql_test.go`),
+`frontend/custom/AppCatalog/`.
+
+| File | Hook | Purpose |
+|------|------|---------|
+| (core) | `InitCustomAppCatalog(ctx)`, `attachCustomAppCatalogRoutes(ue)`, `customAppCatalogTables...`, the loop step `customAppInstallsSweep` in `custom.go`; `customAppInstallsOnScriptResult(ctx, run, output)` in `custom_scripts.go` | Folder, endpoints, tables, timeouts, results |
+| `server/service/handler.go` | `attachCustomUploadRoutes(ue.SkipRequestBodySizeLimit().WithHTTPPreAuth(customUploadPreAuth(svc, logger))) // CUSTOM: core` (own line, a blank line after `attachCustomRoutes(ue)`) | Upload endpoints: no body size limit, and the login is checked BEFORE the body is read (Fleet's own `uploadPreAuth`, wrapped by ours, which also takes the server's write time limit off the request: a large upload outlasts it) |
+| `server/service/handler.go` | `attachCustomDeviceRoutes(de.WithCustomMiddleware(errorLimiter)) // CUSTOM: core` (right after `de := newDeviceAuthenticatedEndpointer(...)`) | Endpoints signed in with a device's token, behind Fleet's limiter for failed tokens |
+| `server/service/handler.go` | `attachCustomOrbitRoutes(oe) // CUSTOM: core` (right after `oe := newOrbitAuthenticatedEndpointer(...)`) | The download, signed in with the agent's key |
+| `orbit/cmd/desktop/desktop.go` | `openURL = menu.CustomAppCatalogURL(openURL) // CUSTOM: trayapp` (after `openURL := client.BrowserPoliciesURL(tokenReader.GetCached())`) | The tray entry opens `/device/<token>/apps` instead of "My device" |
+| `frontend/components/top_nav/SiteTopNav/navItems.ts` | `// CUSTOM: appcatalog` + the `{ name: "App catalog", ... }` item (before Notifications; left out unless global admin or maintainer) | "App catalog" in the top menu |
+| `frontend/router/index.tsx` | `// CUSTOM: appcatalog` + `LazyCustomAppCatalogPage`, `LazyCustomDeviceAppsPage` | Pages, loaded on demand |
+| `frontend/router/index.tsx` | `{/* CUSTOM: appcatalog */}` + `<Route path="app-catalog" ...>` (before Groups) | `/app-catalog` |
+| `frontend/router/index.tsx` | `{/* CUSTOM: appcatalog */}` + `<Route path=":device_auth_token/apps" ...>` (under `device`, before `sso-error`, OUTSIDE the My device wrapper) | `/device/<token>/apps`, a page of its own without Fleet's menu |
+
+`TestCustomAppCatalogHooks` fails if a merge loses one of them.
+
+Server setting: `CUSTOM_APP_CATALOG_DIR` = the folder for the installer files (mounted
+from outside the container). Not set, or not writable: no file can be uploaded (the page
+says so); apps with a download link still work. The folder is NOT in a SQL dump; a catalog
+whose file is missing says so and wants "Replace file". Devices download from the web
+address in Fleet's settings (Organization settings → Fleet web address), so that must be
+the address agents use.
+
+Custom tables: `custom_apps` (name, platform, kind, version, file name as uploaded,
+stored name, size, SHA-256, install options, signer name + thumbprint, what the file
+calls itself for telling "installed", all_groups, who and when; for the link:
+`source_url`, `url_signer` (name, shown), `url_signer_id` (SHA-256 of the signing
+certificate's whole subject, compared on Windows), `link_checked_at`, `link_problem` +
+`link_problem_at`; `stored_name` and `sha256` are empty for an app with no file),
+`custom_app_groups
+(app_id, group_id)`, `custom_app_installs` (one row per asked install: host, app, the
+file's SHA-256 at that moment, who asked, status, reason, the script run). New columns
+on `custom_notifications`: `subject`, `link`.
+
+Rules:
+
+- Files: `.msi`, `.exe` (Windows), `.pkg` (Mac), told by their first bytes, not their
+  name; at most 4 GB; written straight into the folder while the SHA-256 is counted,
+  under a random name (`<32 hex>.<kind>`), never under the uploaded name. An `.exe`
+  needs its silent options; an `.msi` always gets `/qn /norestart`; a `.pkg` takes none.
+- The server reads who signed the file (our own small readers for the three formats)
+  and keeps the name and the certificate's thumbprint. A file with no readable signature
+  is refused unless "Allow a file without a vendor signature" is ticked.
+- Whether the signature is VALID is decided on the device, by the system: Windows
+  `Get-AuthenticodeSignature` must say `Valid` and the signer's thumbprint must be the
+  stored one; Mac `pkgutil --check-signature` must pass and name the stored signer.
+  Before that the SHA-256 must match. A file taken without a signature is installed
+  after the SHA-256 check alone.
+- Download link (the primary source). https only, no sign-in part, at most 1000
+  characters. A link gives the vendor's current version, so there is NO SHA-256 for it:
+  what it gives must be signed by its vendor. An unsigned installer can only be a file.
+  - When a link is saved (new or changed) the SERVER downloads it once, with Fleet's own
+    HTTP client (it refuses addresses inside the server's network; every redirect must
+    be https), to see that it gives an `.msi`, `.exe` or `.pkg`, read the signer, and
+    (for a new app) name, version and size. Nothing of it is kept. One check at a time;
+    the server needs a way out to the internet. Saving other settings with the same
+    link checks nothing.
+  - On the device, link first: download (https on every redirect), first bytes must be
+    the app's kind, then Windows: `Get-AuthenticodeSignature` says `Valid` AND the
+    SHA-256 of the signer certificate's subject equals `url_signer_id` (a renewed
+    certificate of the same vendor has the same subject; another company's certificate
+    with the same display name does not). Mac: `pkgutil --check-signature` passes, says
+    "signed by a developer certificate issued by Apple", and names the same signer.
+  - If any of that fails and the app has a file, the file is installed (SHA-256 and
+    signer thumbprint as before); the device says so (`source: file`, `url_problem:
+    <keyword>`), the run's line says "Installed, from the file kept in Fleet. The
+    vendor's link did not work: ...", and the catalog shows "Link failed: ..." on the
+    app until an install from the link works again or the link is saved anew. With no
+    file, the install fails with that reason.
+  - A link and a file of one app must be the same kind (one set of install options).
+    The last source cannot be taken away: clearing the link needs a file, "Remove file"
+    needs a link. Changing or clearing a link calls off the app's waiting installs.
+  - A file missing on the disk: an app with a link is installed from the link alone.
+- An app is offered to every device of its platform ("all groups", also devices in no
+  group) or only to the ticked groups. IT can install any app on any device of the
+  right platform (from an "App requested" entry), whatever its groups.
+- An install is one of our built-in scripts (`builtin:install-app`,
+  `builtin:install-app-mac`), run by Fleet's agent as SYSTEM / root, listed under
+  Automatic runs as "Install app: <name>" with who asked: the device's "Used by" email
+  (source `device`) or the admin's.
+- The download is our own endpoint, `POST /api/fleet/orbit/custom/app_installer`, signed
+  in with the agent's key: a device only gets the file of an install that is waiting FOR
+  IT, and only while the app's file is still the one the install was asked for.
+- The device answers in keywords only (`FLEET-APP-INSTALL v1`, `result:`, `reason:`,
+  `installer_exit:`, `restart: needed`); every word shown is the server's
+  (`customAppInstallReasons`). Exit codes 3010 and 1641 count as installed.
+- "Installed" on the device's page: Fleet's software inventory has the app (by the name
+  or bundle ID the file gives), or our last install of it on that device succeeded.
+  After an install the device is asked to refetch. No version comparison, no updates.
+- One install of an app per device at a time; at most 10 waiting per device. An install
+  asked at the device that gets no answer in 1 hour is "failed" (and its script is
+  canceled); one asked by IT waits 7 days. A late answer from the device still counts.
+  Replacing or removing an app calls off its waiting installs.
+- A failed install makes an "App install failed" entry (needs attention); a later
+  successful install of that app on that device closes it.
+- A request: app name (100), why (500, kept as one line), web address (500; http or
+  https only, no sign-in part, no spaces or invisible characters). At most 5 open per
+  device; the same app name twice is refused. It is the only text a device's user can
+  put on the Notifications page: shown as plain text, the address never as a link.
+- One change to the catalog at a time (edit, replace file, remove): MySQL's lock
+  `custom_app_catalog`, and the app is read again under it. A request from a device
+  takes a lock per device, so the limit of 5 holds against many at once.
+- An answer from the device always settles its install, also one the server had given
+  up on, one canceled in Fleet, or one called off because the app's file was replaced.
+- The script on Windows: the agent's key is read inside the download function and is
+  never handed to a function or command (PowerShell's module logging would write it to
+  a log ordinary users can read); `TEMP`/`TMP` are set to a folder under Program Files
+  before anything is compiled or installed (SYSTEM's own `C:\Windows\Temp` can be
+  written to by ordinary users). The line under Automatic runs is the server's wording.
+- A device with a lock on its way or in place gets no install queued from its page.
+- The folder is tidied by the minute's pass: cut-off uploads and installer files no app
+  points to, once they are a day old. Files of other names are never touched.
+- Who: the catalog page, uploads and "Install on this device" need what running a
+  script needs in Fleet (global admins and maintainers). The device's page needs the
+  device's token and only ever acts on that device.
+
+Custom API endpoints:
+
+- `GET /api/latest/fleet/custom/apps` → `{apps, groups, ready, setting, max_size}`
+- `POST /api/latest/fleet/custom/apps` (multipart: `settings` JSON first, then `file`;
+  `settings.url` adds the link too)
+- `POST /api/latest/fleet/custom/apps/link` (JSON settings with `url`: an app with a link
+  and no file)
+- `POST /api/latest/fleet/custom/apps/{id}/file` (same form: a first or a newer file)
+- `DELETE /api/latest/fleet/custom/apps/{id}/file` (the file goes, the link stays)
+- `PATCH /api/latest/fleet/custom/apps/{id}` (settings; `url` sets, changes or with `""`
+  clears the link), `DELETE /api/latest/fleet/custom/apps/{id}`
+- The link and PATCH endpoints are registered with the upload ones (no write time limit:
+  checking a link takes as long as the download).
+- `POST /api/latest/fleet/custom/apps/{id}/install` `{host_id}`
+- `GET /api/latest/fleet/device/{token}/custom/apps` → the device's list with each app's state
+- `POST /api/latest/fleet/device/{token}/custom/apps/{id}/install`
+- `POST /api/latest/fleet/device/{token}/custom/app_requests` `{name, reason, url}`
+- `POST /api/fleet/orbit/custom/app_installer` `{orbit_node_key, install_id}` → the file
+
+Known limits:
+
+- Never run on a real device; the Mac script has never run at all (no test Mac).
+- The tray entry needs a device with OUR tray app (a new installer); Windows only for
+  now. On a device with Fleet's own tray app the page still opens by its address.
+- Fleet stops a script after its script timeout (agent options,
+  `script_execution_timeout`, 5 minutes by default): a large installer needs it raised.
+- An app installed per user (not for the whole machine) installs for SYSTEM, not for
+  the person: use the vendor's machine-wide installer.
+- No uninstall, no updates, no version check: files are replaced by hand (the page
+  suggests every 3 months). The version shown for an app with a link is what the link
+  gave when it was checked (or what IT typed), not what it gives today.
+- Links, knowingly: the server only reads who signed what a link gives, it does not
+  judge the signature (the device does), so a link to a file with a made-up signature is
+  saved and then fails on devices; a vendor whose certificate subject changes (new
+  address, new legal name) fails with "signed by someone else" until the link is saved
+  again; a link that needs a browser (a download page, a cookie, a button) is refused;
+  the device's download of a link has only been tried on its own on the admin PC, never
+  as part of a real install.
+- No command-palette entry (as for our other pages).
+- Left from the reviews, knowingly: a device's user can queue installs of every app
+  offered to it, and a lock or erase asked for afterwards waits behind them (each at
+  most the script timeout); a login that may not manage the catalog (GitOps role) can
+  still send a file before being refused (it is deleted); the Mac check goes by
+  `pkgutil`'s exit code (verify on a Mac); the web address of a request may use
+  look-alike letters (it is text to copy, never a link).
+
 ## Feature: trayapp (our own tray app in the agent)
 
 The tray app on devices ("Fleet Desktop", `orbit/cmd/desktop`, MIT) with our icon and a
-shorter menu: the version line and "App catalog" (a placeholder that does nothing yet).
+shorter menu: the version line and "App catalog" (opens the device's App catalog page in
+the browser, see the appcatalog feature; greyed out while the device has no connection).
 "My device" and "About Fleet" are gone. Build steps: `custom/fleetd/README.md`.
 
 Own files:

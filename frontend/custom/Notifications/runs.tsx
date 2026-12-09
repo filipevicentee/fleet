@@ -48,6 +48,10 @@ export const runStartedBy = (run: ICustomScriptRun) => {
       return `Policy: ${run.policy_name || "deleted policy"}`;
     case "user":
       return run.user_email || "A user";
+    case "device":
+      return run.user_email
+        ? `${run.user_email}, at the device`
+        : "The device's user";
     default:
       return "Fleet, as a follow-up";
   }

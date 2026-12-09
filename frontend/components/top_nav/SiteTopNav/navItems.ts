@@ -107,6 +107,15 @@ export default (
         pathname: `${URL_PREFIX}/groups`,
       },
     },
+    // CUSTOM: appcatalog
+    {
+      name: "App\u00a0catalog", // (a no-break space: the entry stays on one line)
+      location: {
+        regex: new RegExp(`^${URL_PREFIX}/app-catalog`),
+        pathname: `${URL_PREFIX}/app-catalog`,
+      },
+      exclude: !(isGlobalAdmin || isGlobalMaintainer),
+    },
     // CUSTOM: notifications
     {
       name: "Notifications",

@@ -5,7 +5,10 @@ package menu
 // sits between it and the tray and decides which of its items really get added, so the
 // rest of Fleet's menu code keeps working on items that simply never appear.
 
-// CustomAppCatalogTitle is a placeholder for now: clicking it does nothing.
+import "strings"
+
+// CustomAppCatalogTitle is the entry that opens the device's App catalog page (served by
+// our Fleet server at /device/<token>/apps, signed in by the device's token).
 const CustomAppCatalogTitle = "App catalog"
 
 // The titles NewManager gives the items we take out. A test fails if Fleet renames them.
@@ -27,8 +30,10 @@ func NewCustomFactory(factory Factory) Factory {
 func (c *customFactory) AddMenuItem(title string, tooltip string) Item {
 	switch title {
 	case customMyDeviceTitle:
-		c.Factory.AddMenuItem(CustomAppCatalogTitle, "")
-		return customAbsentItem{}
+		// It takes "My device"'s place in Fleet's own code too: Fleet switches it on once
+		// the device's token works, and opens a page when it is clicked (desktop.go; the
+		// address is turned into the App catalog's by CustomAppCatalogURL).
+		return customAppCatalogItem{c.Factory.AddMenuItem(CustomAppCatalogTitle, "")}
 	case customTransparencyTitle:
 		return customAbsentItem{}
 	}
@@ -42,6 +47,29 @@ func (c *customFactory) AddSeparator() {
 	if c.separators == 1 {
 		c.Factory.AddSeparator()
 	}
+}
+
+// customAppCatalogItem is the "App catalog" entry in the role of Fleet's "My device":
+// it keeps its own name whatever Fleet calls it ("My device (2 issues)"), stays in the
+// menu when Fleet hides "My device" (no connection), and is greyed out then instead.
+type customAppCatalogItem struct{ item Item }
+
+func (customAppCatalogItem) SetTitle(string)              {}
+func (c customAppCatalogItem) Enable()                    { c.item.Enable() }
+func (c customAppCatalogItem) Disable()                   { c.item.Disable() }
+func (customAppCatalogItem) Show()                        {}
+func (c customAppCatalogItem) Hide()                      { c.item.Disable() }
+func (c customAppCatalogItem) ClickedCh() <-chan struct{} { return c.item.ClickedCh() }
+
+// CustomAppCatalogURL turns the address Fleet's code opens for "My device"
+// (<server>/device/<token>/policies) into the App catalog's (<server>/device/<token>/apps).
+// An address of any other form is returned as it is.
+func CustomAppCatalogURL(myDeviceURL string) string {
+	const from, to = "/policies", "/apps"
+	if !strings.HasSuffix(myDeviceURL, from) || !strings.Contains(myDeviceURL, "/device/") {
+		return myDeviceURL
+	}
+	return strings.TrimSuffix(myDeviceURL, from) + to
 }
 
 // customAbsentItem stands in for an item that is not in the tray: every change is ignored

@@ -167,6 +167,9 @@ func customScriptAnswerAlwaysCounts(script string) bool {
 	switch script {
 	case customScriptEraseDevice, customScriptLockDevice, customScriptLockRestore:
 		return true
+	case customScriptInstallApp, customScriptInstallAppMac:
+		// "Installed after all" must reach the device's App catalog page.
+		return true
 	}
 	return false
 }

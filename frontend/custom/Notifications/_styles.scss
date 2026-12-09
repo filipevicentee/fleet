@@ -40,14 +40,31 @@
     overflow-wrap: anywhere;
   }
 
+  // "Install on this device" beside "Done".
+  &__buttons {
+    display: flex;
+    gap: $pad-small;
+  }
+
   &__wrap {
     display: inline-block;
     min-width: 160px;
     white-space: normal;
   }
 
+  // The status filter and the type filter, side by side.
+  &__filters {
+    display: flex;
+    gap: $pad-medium;
+  }
+
   &__filter {
     width: 195px;
+  }
+
+  // Wide enough for the longest type name.
+  &__type-filter {
+    width: 250px;
   }
 
   // The first two columns (when, and the type or device) are short: keep each on one

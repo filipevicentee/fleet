@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +65,12 @@ const (
 	customNotifyLockNotRestarted = "lock_not_restarted"
 	customNotifyLockKeyKept      = "lock_key_kept"
 
+	// The App catalog. Requested: someone at a device asked for an app that is not on its
+	// list (Subject: the app, Link: its web address, Detail: why, Actor: the device's
+	// "Used by" email). Install failed: Subject is the app, Detail the reason.
+	customNotifyAppRequested     = "app_requested"
+	customNotifyAppInstallFailed = "app_install_failed"
+
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
 
@@ -90,6 +97,8 @@ CREATE TABLE IF NOT EXISTS custom_notifications (
   created_at  TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   closed_at   TIMESTAMP(6) NULL,
   closed_by   VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  subject     VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  link        VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   PRIMARY KEY (id),
   UNIQUE KEY idx_custom_notifications_open (open_key),
   KEY idx_custom_notifications_created (created_at),
@@ -99,22 +108,28 @@ CREATE TABLE IF NOT EXISTS custom_notifications (
 // customNotification is one entry. An entry that needs attention carries an open key
 // while it is open; MySQL's unique index on it is what keeps it to one per subject.
 type customNotification struct {
-	ID         uint64     `json:"id" db:"id"`
-	Type       string     `json:"type" db:"type"`
-	HostID     uint       `json:"host_id" db:"host_id"`
-	HostName   string     `json:"host_name" db:"host_name"`
-	PolicyID   *uint      `json:"policy_id,omitempty" db:"policy_id"`
-	PolicyName string     `json:"policy_name,omitempty" db:"policy_name"`
-	Script     string     `json:"-" db:"script"`
-	ScriptName string     `json:"script_name,omitempty" db:"script_name"`
-	Actor      string     `json:"actor,omitempty" db:"actor"`
-	Detail     string     `json:"detail,omitempty" db:"detail"`
-	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
-	ClosedAt   *time.Time `json:"closed_at,omitempty" db:"closed_at"`
-	ClosedBy   string     `json:"closed_by,omitempty" db:"closed_by"`
+	ID         uint64 `json:"id" db:"id"`
+	Type       string `json:"type" db:"type"`
+	HostID     uint   `json:"host_id" db:"host_id"`
+	HostName   string `json:"host_name" db:"host_name"`
+	PolicyID   *uint  `json:"policy_id,omitempty" db:"policy_id"`
+	PolicyName string `json:"policy_name,omitempty" db:"policy_name"`
+	Script     string `json:"-" db:"script"`
+	ScriptName string `json:"script_name,omitempty" db:"script_name"`
+	Actor      string `json:"actor,omitempty" db:"actor"`
+	Detail     string `json:"detail,omitempty" db:"detail"`
+	// Subject and Link are only used by the App catalog's entries: the app, and the web
+	// address someone gave for it.
+	Subject   string     `json:"subject,omitempty" db:"subject"`
+	Link      string     `json:"link,omitempty" db:"link"`
+	CreatedAt time.Time  `json:"created_at" db:"created_at"`
+	ClosedAt  *time.Time `json:"closed_at,omitempty" db:"closed_at"`
+	ClosedBy  string     `json:"closed_by,omitempty" db:"closed_by"`
 
 	// HostExists is false once the device was deleted from Fleet; HostName is then the name it had.
 	HostExists bool `json:"host_exists" db:"-"`
+	// HostPlatform is Fleet's platform of a device that still exists ("windows", "darwin", ...).
+	HostPlatform string `json:"host_platform,omitempty" db:"-"`
 	// NeedsAttention is false for the kinds that are only a record.
 	NeedsAttention bool `json:"needs_attention" db:"-"`
 	Open           bool `json:"open" db:"is_open"`
@@ -124,7 +139,8 @@ func customNotificationNeedsAttention(kind string) bool {
 	switch kind {
 	case customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
 		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
-		customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept:
+		customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
+		customNotifyAppRequested, customNotifyAppInstallFailed:
 		return true
 	}
 	return false
@@ -173,11 +189,11 @@ func customNotify(ctx context.Context, n customNotification, openKey string) (bo
 	}
 	_, err := customCore.db.ExecContext(ctx, `
 INSERT INTO custom_notifications
-  (type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, open_key)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  (type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		n.Type, n.HostID, customCleanText(n.HostName, 255), n.PolicyID, customCleanText(n.PolicyName, 255),
 		n.Script, customCleanText(n.ScriptName, 255), customCleanText(n.Actor, 255),
-		customCleanText(n.Detail, customNotifyDetailMaxLen), key)
+		customCleanText(n.Detail, customNotifyDetailMaxLen), customCleanText(n.Subject, 255), customCleanText(n.Link, 500), key)
 	var mysqlErr *mysql_driver.MySQLError
 	switch {
 	case errors.As(err, &mysqlErr) && mysqlErr.Number == 1062:
@@ -282,6 +298,8 @@ func attachCustomNotificationRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 type customListNotificationsRequest struct {
 	// Show is "attention" (open entries that need attention, the default), "info", "closed" or "all".
 	Show string `query:"show,optional"`
+	// Type narrows the list to one kind of entry (one of customNotificationTypes); empty is every kind.
+	Type string `query:"type,optional"`
 }
 
 type customListNotificationsResponse struct {
@@ -316,10 +334,30 @@ func (customNotificationNotFound) Error() string       { return "Notification no
 func (customNotificationNotFound) IsNotFound() bool    { return true }
 func (customNotificationNotFound) IsClientError() bool { return true }
 
+// customNotificationTypes is every kind of entry there is: what the list can be narrowed
+// to. A new kind goes here (a test compares this list with the constants above) and in
+// the web interface's TYPE_LABELS.
+var customNotificationTypes = []string{
+	customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
+	customNotifyKeyShown, customNotifyNewDevice, customNotifyPasswordChanged, customNotifyPasswordShown,
+	customNotifyEraseRequested, customNotifyEraseStarted, customNotifyEraseFailed, customNotifyEraseNotStopped,
+	customNotifyEraseUnconfirmed, customNotifyEraseUnclear, customNotifyEraseDismissed,
+	customNotifyLockRequested, customNotifyLockDone, customNotifyLockLifted, customNotifyLockFailed,
+	customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
+	customNotifyAppRequested, customNotifyAppInstallFailed,
+}
+
+// customNotificationColumns are columns added after the table first went out.
+var customNotificationColumns = []customColumn{
+	{"custom_notifications", "subject", "VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_notifications", "link", "VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+}
+
 var customAttentionTypes = []string{
 	customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
 	customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 	customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
+	customNotifyAppRequested, customNotifyAppInstallFailed,
 }
 
 func customListNotificationsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
@@ -344,11 +382,22 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 	default:
 		return customListNotificationsResponse{Err: fleet.NewInvalidArgumentError("show", "must be attention, info, closed or all")}, nil
 	}
+	args := []any{}
+	if req.Type != "" {
+		if !slices.Contains(customNotificationTypes, req.Type) {
+			return customListNotificationsResponse{Err: fleet.NewInvalidArgumentError("type", "is not a kind of notification")}, nil
+		}
+		// In the query, so that the limit counts entries of this kind only: older ones
+		// are found however much else has happened since.
+		where += ` AND type = ?`
+		args = append(args, req.Type)
+	}
+	args = append(args, customNotificationsListMax)
 	list := []customNotification{}
 	err := sqlx.SelectContext(ctx, customCore.db, &list, `
-SELECT id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail,
+SELECT id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link,
   created_at, closed_at, closed_by, (open_key IS NOT NULL) AS is_open
-FROM custom_notifications WHERE `+where+` ORDER BY id DESC LIMIT ?`, customNotificationsListMax)
+FROM custom_notifications WHERE `+where+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return customListNotificationsResponse{Err: ctxerr.Wrap(ctx, err, "select custom notifications")}, nil
 	}
@@ -370,7 +419,7 @@ FROM custom_notifications WHERE `+where+` ORDER BY id DESC LIMIT ?`, customNotif
 		n := &list[i]
 		n.NeedsAttention = customNotificationNeedsAttention(n.Type)
 		if label, ok := labels[n.HostID]; ok {
-			n.HostExists, n.HostName = true, label.Name
+			n.HostExists, n.HostName, n.HostPlatform = true, label.Name, label.Platform
 		}
 	}
 

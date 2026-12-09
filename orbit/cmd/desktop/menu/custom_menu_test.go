@@ -54,31 +54,6 @@ func TestCustomMenu(t *testing.T) {
 		"Self service",
 	}, tray.entries)
 
-	assert.Equal(t, customAbsentItem{}, m.Items.MyDevice)
-	assert.Equal(t, customAbsentItem{}, m.Items.Transparency)
-	assert.Nil(t, m.Items.MyDevice.ClickedCh())
-	assert.Nil(t, m.Items.Transparency.ClickedCh())
-
-	usual := []string{"Fleet Desktop v1.2.3", CustomAppCatalogTitle}
-	offline := append(append([]string{}, usual...), "🛜🚫 Your computer is not connected to Fleet.")
-
-	// Whatever state Fleet's code moves the menu into, the removed items never come back.
-	m.SetConnecting()
-	assert.Equal(t, usual, tray.visible())
-
-	m.SetConnected(&fleet.DesktopSummary{}, true)
-	assert.Equal(t, usual, tray.visible())
-
-	failing := uint(3)
-	m.UpdateFailingPolicies(&failing)
-	assert.Equal(t, usual, tray.visible())
-
-	m.SetOffline()
-	assert.Equal(t, offline, tray.visible())
-
-	m.SetConnected(&fleet.DesktopSummary{}, true)
-	assert.Equal(t, usual, tray.visible())
-
 	var appCatalog *MockMenuItem
 	for _, item := range tray.items {
 		if item.Title == CustomAppCatalogTitle {
@@ -86,7 +61,47 @@ func TestCustomMenu(t *testing.T) {
 		}
 	}
 	require.NotNil(t, appCatalog)
+	// "App catalog" has "My device"'s place in Fleet's code: its click is what Fleet waits for.
+	assert.Equal(t, customAppCatalogItem{appCatalog}, m.Items.MyDevice)
+	assert.NotNil(t, m.Items.MyDevice.ClickedCh())
+	assert.Equal(t, customAbsentItem{}, m.Items.Transparency)
+	assert.Nil(t, m.Items.Transparency.ClickedCh())
+	assert.False(t, appCatalog.Enabled, "not before the device's token works")
+
+	usual := []string{"Fleet Desktop v1.2.3", CustomAppCatalogTitle}
+	offline := append(append([]string{}, usual...), "🛜🚫 Your computer is not connected to Fleet.")
+
+	// Whatever state Fleet's code moves the menu into, the removed items never come back.
+	m.SetConnecting()
+	assert.Equal(t, usual, tray.visible())
+	assert.False(t, appCatalog.Enabled)
+
+	m.SetConnected(&fleet.DesktopSummary{}, true)
+	assert.Equal(t, usual, tray.visible())
 	assert.True(t, appCatalog.Enabled)
+
+	// Fleet renames "My device" when policies fail; our entry keeps its name.
+	failing := uint(3)
+	m.UpdateFailingPolicies(&failing)
+	assert.Equal(t, usual, tray.visible())
+	assert.Equal(t, CustomAppCatalogTitle, appCatalog.Title)
+
+	m.SetOffline()
+	assert.Equal(t, offline, tray.visible())
+	assert.False(t, appCatalog.Enabled, "greyed out without a connection, not gone")
+
+	m.SetConnected(&fleet.DesktopSummary{}, true)
+	assert.Equal(t, usual, tray.visible())
+	assert.True(t, appCatalog.Enabled)
+}
+
+func TestCustomAppCatalogURL(t *testing.T) {
+	assert.Equal(t, "https://fleet.example.com:1337/device/abc-123/apps",
+		CustomAppCatalogURL("https://fleet.example.com:1337/device/abc-123/policies"))
+	// What Fleet's own client builds today.
+	for _, other := range []string{"", "https://fleet.example.com/device/abc-123", "https://fleet.example.com/policies"} {
+		assert.Equal(t, other, CustomAppCatalogURL(other))
+	}
 }
 
 // A merge that drops a hook or an icon file must fail here, not on a device.
@@ -97,6 +112,8 @@ func TestCustomTrayAppHooksPresent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(main),
 		"menu.NewManager(version, menu.NewCustomFactory(menu.NewSystrayFactory())) // CUSTOM: trayapp")
+	assert.Contains(t, string(main),
+		"\t\t\t\t\topenURL := client.BrowserPoliciesURL(tokenReader.GetCached())\n\t\t\t\t\topenURL = menu.CustomAppCatalogURL(openURL) // CUSTOM: trayapp\n")
 	// custom_tray.go swaps the icon by assigning this variable, so Fleet must still read it.
 	assert.Contains(t, string(main), "systray.SetTemplateIcon(iconDark, iconDark)")
 

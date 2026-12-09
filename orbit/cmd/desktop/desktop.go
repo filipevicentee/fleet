@@ -503,6 +503,7 @@ func main() {
 				select {
 				case <-menuManager.Items.MyDevice.ClickedCh():
 					openURL := client.BrowserPoliciesURL(tokenReader.GetCached())
+					openURL = menu.CustomAppCatalogURL(openURL) // CUSTOM: trayapp
 					if err := open.Browser(openURL); err != nil {
 						log.Error().Err(err).Str("url", openURL).Msg("open browser policies")
 					}

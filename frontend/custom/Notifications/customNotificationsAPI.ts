@@ -23,7 +23,9 @@ export type CustomNotificationType =
   | "lock_failed"
   | "lock_unclear"
   | "lock_not_restarted"
-  | "lock_key_kept";
+  | "lock_key_kept"
+  | "app_requested"
+  | "app_install_failed";
 
 export interface ICustomNotification {
   id: number;
@@ -32,12 +34,18 @@ export interface ICustomNotification {
   /** The device's name now, or the name it had if it was deleted from Fleet. */
   host_name: string;
   host_exists: boolean;
+  /** Fleet's platform of a device that still exists: "windows", "darwin", ... */
+  host_platform?: string;
   policy_id?: number;
   policy_name?: string;
   script_name?: string;
   /** Who did it (for "recovery key shown", "password changed" and "password shown"). */
   actor?: string;
   detail?: string;
+  /** For the App catalog's entries: the app. In a request, as the person typed it. */
+  subject?: string;
+  /** The web address the person gave with a request, as typed. */
+  link?: string;
   created_at: string;
   closed_at?: string;
   /** "resolved" when the problem went away by itself, else who marked it as done. */
@@ -63,7 +71,7 @@ export interface ICustomScriptRun {
   host_name: string;
   host_exists: boolean;
   script_name: string;
-  source: "policy" | "system" | "user";
+  source: "policy" | "system" | "user" | "device";
   policy_id?: number;
   policy_name?: string;
   user_email?: string;
@@ -78,10 +86,15 @@ export interface ICustomScriptRun {
 const base = "/latest/fleet/custom/notifications";
 
 export default {
+  /** `type` narrows the list to one kind of entry; "" is every kind. */
   list: (
-    show: CustomNotificationFilter
+    show: CustomNotificationFilter,
+    type: CustomNotificationType | "" = ""
   ): Promise<ICustomNotificationsResponse> =>
-    sendRequest("GET", `${base}?show=${show}`),
+    sendRequest(
+      "GET",
+      `${base}?show=${show}${type ? `&type=${encodeURIComponent(type)}` : ""}`
+    ),
 
   count: (): Promise<{ open: number }> => sendRequest("GET", `${base}/count`),
 

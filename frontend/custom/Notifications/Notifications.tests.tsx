@@ -16,6 +16,17 @@ import NotificationsPage, {
 } from "./NotificationsPage";
 
 jest.mock("./customNotificationsAPI");
+jest.mock("custom/AppCatalog/customAppCatalogAPI", () => ({
+  __esModule: true,
+  default: {
+    list: jest.fn(() =>
+      Promise.resolve({
+        apps: [{ id: 1, name: "Figma", version: "", platform: "windows" }],
+      })
+    ),
+    installOn: jest.fn(),
+  },
+}));
 jest.mock("custom/PolicyAutomation/customAutomationAPI");
 
 const mockedAPI = customNotificationsAPI as jest.Mocked<
@@ -178,7 +189,7 @@ describe("NotificationsPage", () => {
     renderAs("admin")(page());
 
     expect(await screen.findByText("Policy failed")).toBeVisible();
-    expect(mockedAPI.list).toHaveBeenCalledWith("attention");
+    expect(mockedAPI.list).toHaveBeenCalledWith("attention", "");
     const row = (text: string) => screen.getByText(text).closest("tr");
     expect(row("Policy failed")).toHaveTextContent(
       "PC-7 fails Key protectors are ours"
@@ -230,7 +241,7 @@ describe("NotificationsPage", () => {
     await user.click(await screen.findByText("Information"));
 
     expect(await screen.findByText("Recovery key shown")).toBeVisible();
-    expect(mockedAPI.list).toHaveBeenLastCalledWith("info");
+    expect(mockedAPI.list).toHaveBeenLastCalledWith("info", "");
     const row = (text: string) => screen.getByText(text).closest("tr");
     expect(row("Recovery key shown")).toHaveTextContent(
       "ana@indiecampers.com showed the recovery key of PC-7"
@@ -279,6 +290,57 @@ describe("NotificationsPage", () => {
     renderAs("admin")(page());
     expect(await screen.findByText(/^Resolved/)).toBeVisible();
     expect(screen.getByText(/Done by filipe@indiecampers.com/)).toBeVisible();
+  });
+
+  it("narrows the list to one type, together with the status filter", async () => {
+    const { user } = renderAs("admin")(page());
+    await screen.findByText("Fix did not help");
+
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    // Every kind is offered, after "All types".
+    expect(await screen.findByText("Erase requested")).toBeInTheDocument();
+    expect(screen.getByText("Key not replaced")).toBeInTheDocument();
+    await user.click(screen.getByText("Password changed"));
+    await waitFor(() =>
+      expect(mockedAPI.list).toHaveBeenLastCalledWith(
+        "attention",
+        "password_changed"
+      )
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Show" }));
+    await user.click(await screen.findByText("Information"));
+    await waitFor(() =>
+      expect(mockedAPI.list).toHaveBeenLastCalledWith(
+        "info",
+        "password_changed"
+      )
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByText("All types"));
+    await waitFor(() =>
+      expect(mockedAPI.list).toHaveBeenLastCalledWith("info", "")
+    );
+  });
+
+  it("says which type and status had nothing", async () => {
+    mockedAPI.list.mockImplementation((_show, type) =>
+      Promise.resolve({ notifications: type ? [] : open, open_count: 4 })
+    );
+    const { user } = renderAs("admin")(page());
+    await screen.findByText("Fix did not help");
+
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByText("Device locked"));
+
+    expect(await screen.findByText("Nothing of this type")).toBeVisible();
+    expect(
+      screen.getByText('No "Device locked" entry under "Needs attention".')
+    ).toBeVisible();
+    // Both filters stay, so that either can be changed.
+    expect(screen.getByRole("combobox", { name: "Show" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Type" })).toBeInTheDocument();
   });
 
   it("keeps the filter when the list cannot be loaded", async () => {
@@ -452,6 +514,80 @@ describe("NotificationsPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows an app request as plain text, with a way to install from the catalog", async () => {
+    mockedAPI.list.mockResolvedValue({
+      notifications: [
+        entry(40, {
+          type: "app_requested",
+          actor: "maria@example.com",
+          subject: "<img src=x onerror=alert(1)> Figma",
+          detail: "For the design team",
+          link: "https://figma.com/downloads",
+        }),
+        entry(41, {
+          type: "app_install_failed",
+          actor: "maria@example.com",
+          subject: "Slack",
+          detail: "The file's signature is not valid.",
+        }),
+        entry(42, {
+          type: "app_requested",
+          host_id: 9,
+          host_name: "PC-9",
+          host_exists: false,
+          subject: "Zoom",
+        }),
+      ],
+      open_count: 3,
+    });
+    // (resetAllMocks took the stand-in catalog's answer away.)
+    jest
+      .requireMock("custom/AppCatalog/customAppCatalogAPI")
+      .default.list.mockResolvedValue({
+        apps: [{ id: 1, name: "Figma", version: "", platform: "windows" }],
+      });
+    const { user } = renderAs("maintainer")(page());
+
+    const request = (await screen.findByText("For the design team")).closest(
+      "tr"
+    ) as HTMLElement;
+    expect(request).toHaveTextContent(
+      "maria@example.com at PC-7 asks for the app <img src=x onerror=alert(1)> Figma"
+    );
+    expect(request).toHaveTextContent("For the design team");
+    // What the person typed is text: no picture made from it, and no link to follow.
+    expect(request.querySelector("img")).toBeNull();
+    const address = screen.getByText("https://figma.com/downloads");
+    expect(address.closest("a")).toBeNull();
+
+    expect(
+      screen.getByText("App install failed").closest("tr")
+    ).toHaveTextContent(
+      "Slack could not be installed on PC-7, asked for by maria@example.com"
+    );
+    // Nothing can be installed on a device that is gone from Fleet.
+    expect(
+      screen.queryByRole("button", { name: "Install on this device: PC-9" })
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Install on this device: PC-7" })
+    );
+    expect(await screen.findByText("Choose an app")).toBeVisible();
+  });
+
+  it("gives observers no way to install for an app request", async () => {
+    mockedAPI.list.mockResolvedValue({
+      notifications: [entry(40, { type: "app_requested", subject: "Figma" })],
+      open_count: 1,
+    });
+    renderAs("observer")(page());
+    await screen.findByText("App requested");
+    expect(
+      screen.queryByRole("button", { name: /Install on this device/ })
+    ).not.toBeInTheDocument();
+  });
+
   it("says so when nothing needs attention", async () => {
     mockedAPI.list.mockResolvedValue({ notifications: [], open_count: 0 });
     renderAs("admin")(page());
@@ -525,6 +661,14 @@ describe("runResult and runStartedBy", () => {
     expect(runResult(run(1, { exit_code: -1 }))).toBe("Failed (exit code -1)");
     expect(runStartedBy(run(1, { policy_name: "" }))).toBe(
       "Policy: deleted policy"
+    );
+    expect(
+      runStartedBy(
+        run(1, { source: "device", user_email: "maria@example.com" })
+      )
+    ).toBe("maria@example.com, at the device");
+    expect(runStartedBy(run(1, { source: "device" }))).toBe(
+      "The device's user"
     );
   });
 });
