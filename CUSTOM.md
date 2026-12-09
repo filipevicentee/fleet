@@ -1027,6 +1027,105 @@ Custom API endpoints (read: anyone who can list hosts; write: admin, maintainer)
 - `GET .../groups/enroll_secrets` → Fleet's global enroll secrets with the group each leads to. Returns the secrets, so it needs Fleet's own permission to read enroll secrets (admin, maintainer)
 - `PUT .../groups/{id}/enroll_secret` `{secret_id}` (the `id` from the list; `null` removes it; 409 if another group uses that secret)
 
+## Feature: builtinpolicies (policies that come with the server)
+
+A fixed catalog of policies, written in Go (`customBuiltinSets`), in sets. One switch per
+set, on the page Policies → "Built-in policies" (`/policies/built-in`). Nothing in the
+catalog can be changed from the web interface or the API: no add, edit or delete. Today
+there is one set, "BitLocker", with "BitLocker is on (C:)" and "Recovery key is stored in
+Fleet (C:)" (they used to be `custom/bitlocker/bitlocker-policies.yml`, applied by hand).
+
+Rules:
+
+- A set that is on has its policies as ORDINARY global policies in Fleet, made through
+  Fleet's own datastore methods. So they show on the Policies page, in a group's policy
+  tick-list, on the device's page, in notifications, like any policy. Our table
+  `custom_builtin_policies` ties each one (`policy_key`) to its `policy_id`.
+- They cannot be edited or deleted: Fleet's own modify, delete and apply-specs calls
+  refuse them (409, with where to turn them off). A delete of several policies leaves the
+  built-in ones out and deletes the rest; a delete of built-in ones only is refused. In
+  the web interface they carry a "Built-in" tag, have no checkbox in the Policies table
+  and no "Edit policy" button.
+- Once a minute (`customBuiltinPoliciesSweep`) every set that is on is put back as
+  written: a policy changed behind our back gets its name, query, description,
+  resolution and platform back; one that was deleted is made again. Results are kept
+  when the query only differs in spaces and line breaks.
+- Turning a set ON when a global policy with the same name exists (added by hand before
+  this feature, like the lab's) takes that policy over: same policy, same results, same
+  groups, and its "On failure" setting is left alone.
+- "On failure" is NOT locked: it is set once, when the policy is first made (BitLocker:
+  run the built-in BitLocker script, 1 attempt, then notify; judged again after 1 day /
+  1 hour), and can be changed afterwards in the usual dialog. Groups too.
+- Turning a set OFF deletes its policies from Fleet, with their results and their group
+  ticks; their "On failure" settings go with policy automation's own clean-up. Nothing
+  is done on devices. Our tie to a policy is deleted LAST, so a turning-off (or -on) that
+  was cut off is finished by the pass every minute.
+- Names are compared the way MySQL compares them in Fleet's `policies` table (case,
+  accents and spaces at the end do not make another name), both for taking a policy over
+  and for refusing a policy file. On again = new policies: in no group (so they apply to every
+  device), results as devices report.
+- Who: everyone who can see policies sees the page; whoever may write policies in Fleet
+  (admins and maintainers) may switch.
+- The switch and the sweep take one MySQL lock (`custom_builtin_policies`), so two
+  servers, or a click and the sweep, never make a policy twice.
+- A policy's `Key` in the catalog is for good; the name shown can change with a version
+  (the sweep renames the policy). A key removed from the catalog: its policy stays in
+  Fleet as an ordinary one and the tie is forgotten.
+
+Our files:
+
+- `server/service/custom_builtin_policies.go` — catalog, tables, guards, sweep, endpoints
+- `server/service/custom_builtin_policies_mysql_test.go` — tests, incl. the hook lines
+- `frontend/custom/BuiltinPolicies/` — the page (`BuiltinPoliciesPage.tsx`), the marks for
+  Fleet's screens (`BuiltinMarks.tsx`: tag, hook, button; they keep their own small cache
+  so that they also work where there is no query cache), API client, styles, Jest tests,
+  `testHandlers.ts`
+
+Hooks in upstream files:
+
+| File | Hook |
+|------|------|
+| `server/service/global_policies.go` | `DeleteGlobalPolicies`: `ids, err := customBuiltinGuardDelete(ctx, ids) // CUSTOM: builtinpolicies` (+ error return), after the authz check |
+| `server/service/global_policies.go` | `ApplyPolicySpecs`: `if err := customBuiltinGuardSpecs(ctx, policies); err != nil { // CUSTOM: builtinpolicies`, after `checkPolicySpecAuthorization` |
+| `server/service/team_policies.go` | `modifyPolicy` (serves global policies too): `if err := customBuiltinGuardModify(ctx, id); err != nil { // CUSTOM: builtinpolicies`, after the authz check |
+| `frontend/pages/policies/ManagePoliciesPage/ManagePoliciesPage.tsx` | import + `<BuiltinPoliciesButton />` before `{automationsButton}` |
+| `frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx` | import; `<BuiltinPolicyTag policyId={id} />` in the name cell; in the checkbox cell `const isBuiltin = useIsBuiltinPolicy(...)` and `if (isBuiltin) return <></>;`; in the "select all" header `const noBuiltin = useAllButBuiltin(headerProps, regularCheckboxProps);` and `: noBuiltin;` in place of `: regularCheckboxProps;` |
+| `frontend/pages/policies/details/PolicyDetailsPage/PolicyDetailsPage.tsx` | import; `const isBuiltinPolicy = useIsBuiltinPolicy(policyId);`; `<BuiltinPolicyNote policyId={policyId} />` and `!isBuiltinPolicy &&` on the "Edit policy" button |
+| `frontend/router/index.tsx` | lazy page + `<Route path="built-in" ...>` inside `policies`, BEFORE `:id` |
+| `frontend/test/default-handlers.ts` | import + `...customBuiltinPolicyHandlers` |
+
+No new hook in `custom.go`'s callers: routes, tables and the sweep step register in
+`server/service/custom.go`. `frontend/custom/Groups/GroupsPage.tsx` (ours) shows the tag
+in a group's policy tick-list.
+
+Tables (ours): `custom_builtin_policy_sets` (`set_key`, `enabled`, `updated_by`,
+`updated_at`), `custom_builtin_policies` (`policy_key`, `set_key`, `policy_id` unique).
+
+Endpoints:
+
+- `GET /api/_version_/fleet/custom/builtin_policies` — the catalog with each set's state,
+  the built-in policy IDs, and whether the caller may switch (policy read)
+- `PUT /api/_version_/fleet/custom/builtin_policies/{key}` — `{"enabled": true|false}`
+  (policy write)
+
+Adding a set or a policy: add it to `customBuiltinSets` (new `Key`s), nothing else. A
+policy for macOS needs a test Mac first.
+
+Known limits:
+
+- "Select all" on the Policies page leaves built-in policies out (and is greyed out when
+  the page shows nothing else). Through the API, a delete of several policies drops the
+  built-in ones from the list without saying so and deletes the rest.
+- Fleet's "Reset policy" (clears a policy's results and automation counters) still works
+  on a built-in policy: it does not change the policy.
+- The edit page of a built-in policy can still be opened by its address; saving is refused.
+- A switch is written to the server log and shown on the card ("Turned on by ... on ..."),
+  not on the Notifications page or in Fleet's activity feed.
+- No command-palette entry (as for Groups and Notifications).
+- `fleetctl apply` / GitOps with a policy of a built-in name is refused while the set is
+  on, and a GitOps run that wants to delete only built-in policies fails with the refusal
+  (we do not use GitOps for policies).
+
 ## Feature: trayapp (our own tray app in the agent)
 
 The tray app on devices ("Fleet Desktop", `orbit/cmd/desktop`, MIT) with our icon and a

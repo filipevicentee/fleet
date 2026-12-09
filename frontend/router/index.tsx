@@ -318,6 +318,13 @@ const LazyManagePoliciesPage = lazyPage(
       /* webpackChunkName: "policies" */ "pages/policies/ManagePoliciesPage"
     )
 );
+// CUSTOM: builtinpolicies
+const LazyCustomBuiltinPoliciesPage = lazyPage(
+  () =>
+    import(
+      /* webpackChunkName: "custom-builtin-policies" */ "custom/BuiltinPolicies/BuiltinPoliciesPage"
+    )
+);
 // CUSTOM: groups
 const LazyCustomGroupsPage = lazyPage(
   () => import(/* webpackChunkName: "custom-groups" */ "custom/Groups")
@@ -847,6 +854,8 @@ const routes = (
           <Route path="policies">
             <IndexRedirect to="manage" />
             <Route path="manage" component={LazyManagePoliciesPage} />
+            {/* CUSTOM: builtinpolicies */}
+            <Route path="built-in" component={LazyCustomBuiltinPoliciesPage} />
             <Route component={AuthAnyMaintainerAnyAdminRoutes}>
               <Route path="new">
                 <IndexRoute component={LazyEditPolicyPage} />

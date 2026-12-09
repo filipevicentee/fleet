@@ -47,6 +47,7 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomPasswordRoutes(ue)
 	attachCustomEraseRoutes(ue)
 	attachCustomLockRoutes(ue)
+	attachCustomBuiltinPolicyRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customPasswordTables...)
 	stmts = append(stmts, customEraseTables...)
 	stmts = append(stmts, customLockTables...)
+	stmts = append(stmts, customBuiltinPolicyTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
@@ -218,6 +220,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("tidy up after password changes", customPasswordsSweep)
 	step("what became of erased devices", customErasesSweep)
 	step("locked devices", customLocksSweep)
+	step("built-in policies as written", customBuiltinPoliciesSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}

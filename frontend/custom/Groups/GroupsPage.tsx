@@ -3,6 +3,8 @@
 // CUSTOM: groups. The Groups page: the list of device groups, and for one group its
 // policies (tick-list) and its devices. A policy that is ticked in no group applies to
 // every device; that consequence is spelled out before it happens.
+
+import { BuiltinPolicyTag } from "custom/BuiltinPolicies";
 import React, { useContext, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 import { InjectedRouter, Link } from "react-router";
@@ -677,6 +679,7 @@ const GroupDetail = ({ groupId, canEdit, router }: IGroupDetailProps) => {
           onChange={() => toggle(props.row.original.id)}
         >
           {props.row.original.name}
+          <BuiltinPolicyTag policyId={props.row.original.id} />
         </Checkbox>
       ),
     },

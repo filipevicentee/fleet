@@ -1,3 +1,5 @@
+// CUSTOM: builtinpolicies
+import { BuiltinPolicyNote, useIsBuiltinPolicy } from "custom/BuiltinPolicies";
 // CUSTOM: automation (our runs stand in for "../components/PolicyAutomationsActivitiesTable")
 import PolicyAutomationsActivitiesTable, {
   PolicyOnFailure,
@@ -197,6 +199,7 @@ const PolicyDetailsPage = ({
   }, [location.pathname, storedPolicy?.name]);
 
   const isInheritedPolicy = storedPolicy?.team_id === null;
+  const isBuiltinPolicy = useIsBuiltinPolicy(policyId); // CUSTOM: builtinpolicies
 
   const canEditPolicy =
     (isGlobalAdmin || isGlobalMaintainer || isTeamMaintainerOrTeamAdmin) &&
@@ -441,7 +444,9 @@ const PolicyDetailsPage = ({
                     Run policy
                   </Button>
                 )}
-                {canEditPolicy && (
+                {/* CUSTOM: builtinpolicies */}
+                <BuiltinPolicyNote policyId={policyId} />
+                {canEditPolicy && !isBuiltinPolicy && (
                   <Button
                     onClick={() => {
                       policyId &&

@@ -180,6 +180,10 @@ func (svc Service) DeleteGlobalPolicies(ctx context.Context, ids []uint) ([]uint
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	ids, err := customBuiltinGuardDelete(ctx, ids) // CUSTOM: builtinpolicies
+	if err != nil {
+		return nil, err
+	}
 	policiesByID, err := svc.ds.PoliciesByID(ctx, ids)
 	if err != nil {
 		return nil, ctxerr.Wrap(ctx, err, "getting policies by ID")
@@ -463,6 +467,9 @@ func (svc *Service) ApplyPolicySpecs(ctx context.Context, policies []*fleet.Poli
 	// Check authorization first.
 	teamIDsByName, err := svc.checkPolicySpecAuthorization(ctx, policies)
 	if err != nil {
+		return err
+	}
+	if err := customBuiltinGuardSpecs(ctx, policies); err != nil { // CUSTOM: builtinpolicies
 		return err
 	}
 

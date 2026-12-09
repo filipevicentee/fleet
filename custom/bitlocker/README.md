@@ -9,7 +9,7 @@ to Fleet by hand any more.
 | `server/service/custom_scripts/bitlocker-escrow.ps1` | The script the server runs on a device. Turns on BitLocker for `C:` (TPM, whole disk) and sends the recovery key to Fleet, **encrypted** to the escrow certificate. It only acts when something is wrong, and it removes nothing. |
 | `server/service/custom_scripts/bitlocker-confirm.ps1` | The second script. Fleet runs it once it has stored a key: "Fleet holds key X". Only now the device removes its other recovery passwords and notes which key Fleet confirmed. |
 | `server/service/custom_recovery_keys.go` | The key store, the card on the host page, the archive of deleted devices. |
-| `bitlocker-policies.yml` | Two policies: "BitLocker is on (C:)" and "Recovery key is stored in Fleet (C:)". |
+| `server/service/custom_builtin_policies.go` | The two policies, "BitLocker is on (C:)" and "Recovery key is stored in Fleet (C:)", as a built-in set: turned on under Policies → Built-in policies (CUSTOM: builtinpolicies). |
 | `fleet-bitlocker-recovery` | IT tool that reads a key **without** the Fleet server's help: for backups, and when the server is down. |
 | `test_recovery.py` | Tests for the tool (`python3 custom/bitlocker/test_recovery.py`; throwaway key, fake Fleet API). |
 | `../escrow/escrow.crt` | Public escrow certificate. Safe to share. |
@@ -62,13 +62,16 @@ device has none of ours, or when you click **Replace key**.
 ## One-time setup in Fleet
 
 1. **Server:** the escrow key pair (see "Server setup" below).
-2. **Policies:** `fleetctl apply -f custom/bitlocker/bitlocker-policies.yml`, or paste each
-   query in Policies → Add policy (platform Windows). Delete the earlier
-   "BitLocker key protectors are ours (C:)" policy: the second policy now covers it.
-3. **What the policies do on failure:** on the Policies page, in the "On failure" column,
-   set both to **Run a script → BitLocker: turn on and store the recovery key**.
-   Waiting time: **1 day** for "BitLocker is on" (a first encryption takes hours),
-   **1 hour** for "Recovery key is stored in Fleet". One attempt, then notify.
+2. **Policies:** Policies → **Built-in policies** → turn **BitLocker** on. That makes both
+   policies and sets what they do on failure: run **BitLocker: turn on and store the
+   recovery key**, one attempt, then notify; a device is judged again **1 day** after the
+   script for "BitLocker is on" (a first encryption takes hours) and **1 hour** after it
+   for "Recovery key is stored in Fleet". If policies with these names were added by hand
+   before, they are taken over as they are, with their results, groups and "On failure"
+   settings. Delete the earlier "BitLocker key protectors are ours (C:)" policy if it is
+   still there: the second policy covers it.
+3. **Groups:** a policy in no group applies to every device. To limit the two policies,
+   tick them in a group (Groups page).
 4. **Old script:** delete `bitlocker-escrow.ps1` under Controls → Scripts if it is still
    there. It is the first version (it replaced the key on every run, and removed the old
    one before Fleet had the new one). Keys it sends are no longer taken into the store.

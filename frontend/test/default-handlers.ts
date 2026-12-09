@@ -1,3 +1,5 @@
+// CUSTOM: builtinpolicies
+import customBuiltinPolicyHandlers from "custom/BuiltinPolicies/testHandlers";
 // CUSTOM: groups
 import customGroupHandlers from "custom/Groups/testHandlers";
 // CUSTOM: notifications
@@ -33,6 +35,7 @@ const handlers = [
   defaultActivityHandler,
   emptySelfServiceCategoriesHandler,
   emptyDeviceSelfServiceCategoriesHandler,
+  ...customBuiltinPolicyHandlers, // CUSTOM: builtinpolicies
   ...customGroupHandlers, // CUSTOM: groups
   ...customNotificationHandlers, // CUSTOM: notifications
 ];

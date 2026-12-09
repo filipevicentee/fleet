@@ -698,6 +698,9 @@ func (svc *Service) modifyPolicy(ctx context.Context, teamID *uint, id uint, p f
 	}, fleet.ActionWrite); err != nil {
 		return nil, err
 	}
+	if err := customBuiltinGuardModify(ctx, id); err != nil { // CUSTOM: builtinpolicies
+		return nil, err
+	}
 
 	policy, err := svc.ds.Policy(ctx, id)
 	if err != nil {

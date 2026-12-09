@@ -1,0 +1,82 @@
+// CUSTOM: builtinpolicies. Layout of the Built-in policies page.
+.custom-builtin-policies {
+  @include vertical-page-layout;
+
+  &__header-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: $pad-large;
+  }
+
+  &__header {
+    @include normalize-team-header;
+
+    h1 {
+      margin: 0;
+    }
+  }
+
+  &__sets {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-large;
+  }
+
+  &__set {
+    display: flex;
+    flex-direction: column;
+    gap: $pad-large;
+  }
+
+  &__set-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: $pad-large;
+  }
+
+  &__set-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: $pad-small;
+    min-width: 0;
+
+    h2 {
+      margin: 0;
+      font-size: $medium;
+    }
+
+    p {
+      margin: 0;
+      color: $ui-fleet-black-75;
+    }
+  }
+
+  // The switch keeps its place at the right, whatever the length of the description
+  // (a form field is as wide as it can be otherwise, and would squeeze the text).
+  &__switch {
+    flex: 0 0 auto;
+    width: auto;
+  }
+
+  // Texts of several lines: they wrap, and keep clear of the row's borders.
+  &__wrap {
+    display: inline-block;
+    min-width: 200px;
+    padding: $pad-small 0;
+    white-space: normal;
+  }
+
+  &__changed {
+    margin: 0;
+    color: $ui-fleet-black-75;
+    font-size: $xx-small;
+  }
+
+  &__modal-list {
+    margin: 0;
+    padding-left: $pad-large;
+  }
+}

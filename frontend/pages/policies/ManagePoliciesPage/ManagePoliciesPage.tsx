@@ -1,5 +1,7 @@
 // TODO: make 'queryParams', 'router', and 'tableQueryData' dependencies stable (aka, memoized)
 
+// CUSTOM: builtinpolicies
+import { BuiltinPoliciesButton } from "custom/BuiltinPolicies";
 import { isEqual } from "lodash";
 import React, {
   useCallback,
@@ -1000,6 +1002,8 @@ const ManagePolicyPage = ({
 
             {showCtaButtons && (
               <div className={`${baseClass} button-wrap`}>
+                {/* CUSTOM: builtinpolicies */}
+                <BuiltinPoliciesButton />
                 {automationsButton}
                 {canAddOrDeletePolicies && (
                   <div className={`${baseClass}__action-button-container`}>

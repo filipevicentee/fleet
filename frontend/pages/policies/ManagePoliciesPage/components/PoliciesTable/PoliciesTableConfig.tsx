@@ -3,6 +3,12 @@
 // definitions for the selection row for some reason when we dont really need it.
 
 import classnames from "classnames";
+// CUSTOM: builtinpolicies
+import {
+  BuiltinPolicyTag,
+  useAllButBuiltin,
+  useIsBuiltinPolicy,
+} from "custom/BuiltinPolicies";
 // CUSTOM: groups
 import { policyGroupsColumn } from "custom/Groups";
 // CUSTOM: automation
@@ -301,6 +307,8 @@ const generateTableHeaders = (
               <>
                 {isPremiumTier && critical && <CriticalPolicyBadge />}
                 {isPremiumTier && hidden && <HiddenPolicyBadge />}
+                {/* CUSTOM: builtinpolicies */}
+                <BuiltinPolicyTag policyId={id} />
                 {type === "patch" && (
                   <Tag tooltip={PATCH_TOOLTIP_CONTENT} size="small">
                     Patch
@@ -470,9 +478,10 @@ const generateTableHeaders = (
           },
         };
 
+        const noBuiltin = useAllButBuiltin(headerProps, regularCheckboxProps); // CUSTOM: builtinpolicies
         const checkboxProps = viewingTeamPolicies
           ? teamCheckboxProps
-          : regularCheckboxProps;
+          : noBuiltin; // CUSTOM: builtinpolicies
         return (
           <GitOpsModeTooltipWrapper
             position="right"
@@ -489,6 +498,7 @@ const generateTableHeaders = (
         );
       },
       Cell: (cellProps: ICellProps): JSX.Element => {
+        const isBuiltin = useIsBuiltinPolicy(cellProps.row.original.id); // CUSTOM: builtinpolicies
         const inheritedPolicy = cellProps.row.original.team_id === null;
         const props = cellProps.row.getToggleRowSelectedProps();
         const checkboxProps = {
@@ -500,6 +510,7 @@ const generateTableHeaders = (
         if (viewingTeamPolicies && inheritedPolicy && !isPrimoMode) {
           return <></>;
         }
+        if (isBuiltin) return <></>; // CUSTOM: builtinpolicies
 
         return (
           <GitOpsModeTooltipWrapper

@@ -55,7 +55,11 @@
   &__policies-table .data-table-block .data-table tr .form-field--checkbox {
     justify-content: flex-start;
 
+    // The name, then the "Built-in" tag of a policy that has one.
     .fleet-checkbox__label {
+      display: inline-flex;
+      align-items: center;
+      gap: $pad-small;
       padding-left: $pad-small;
     }
   }
