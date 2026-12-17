@@ -56,6 +56,8 @@ func customAppLinkProblem(link string) string {
 // customAppLinkInfo is what the server found behind a link.
 type customAppLinkInfo struct {
 	Kind      string
+	Package   string
+	PackageV  string
 	Signer    string
 	SignerID  string
 	Name      string
@@ -63,12 +65,34 @@ type customAppLinkInfo struct {
 	Inventory string
 	BundleID  string
 	Size      uint64
+	// What the vendor's server calls this very file: sent back at the next check, so the
+	// file is only downloaded again when it changed.
+	ETag         string
+	LastModified string
 }
 
 // customAppCheckLink downloads what the link gives, once, to see that it is an installer
 // signed by its vendor, and who that is. Nothing of it is kept. Fleet's own HTTP client
 // is used, which refuses addresses inside the server's network.
 func customAppCheckLink(ctx context.Context, link string) (*customAppLinkInfo, error) {
+	info, _, err := customAppCheckLinkSince(ctx, link, "", "")
+	return info, err
+}
+
+// customAppCheckLinkSince is customAppCheckLink for a link that was checked before: with
+// what the vendor's server called the file then, it is asked whether the file changed,
+// and unchanged is true (and nothing was downloaded) when it says no.
+func customAppCheckLinkSince(ctx context.Context, link, etag, lastModified string) (_ *customAppLinkInfo, unchanged bool, _ error) {
+	info, err := customAppCheckLinkInner(ctx, link, etag, lastModified)
+	if errors.Is(err, errCustomAppLinkUnchanged) {
+		return nil, true, nil
+	}
+	return info, false, err
+}
+
+var errCustomAppLinkUnchanged = errors.New("the link gives the same file as before")
+
+func customAppCheckLinkInner(ctx context.Context, link, etag, lastModified string) (*customAppLinkInfo, error) {
 	if problem := customAppLinkProblem(link); problem != "" {
 		return nil, fleet.NewInvalidArgumentError("url", problem)
 	}
@@ -79,6 +103,11 @@ func customAppCheckLink(ctx context.Context, link string) (*customAppLinkInfo, e
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
 		return nil, refuse("Enter the vendor's download link, starting with https://")
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	} else if lastModified != "" {
+		req.Header.Set("If-Modified-Since", lastModified)
 	}
 	// One at a time: each can take up to 4 GB of disk for some minutes.
 	if !customAppLinkChecking.TryLock() {
@@ -105,6 +134,9 @@ func customAppCheckLink(ctx context.Context, link string) (*customAppLinkInfo, e
 		return nil, refuse("The Fleet server could not download from this link. Check the link, and that the server can reach the internet")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && (etag != "" || lastModified != "") {
+		return nil, errCustomAppLinkUnchanged
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, refuse(fmt.Sprintf("The link does not give a file (the site answered %d)", resp.StatusCode))
 	}
@@ -134,9 +166,15 @@ func customAppCheckLink(ctx context.Context, link string) (*customAppLinkInfo, e
 		head = head[:got]
 		_ = f.Close()
 	}
-	info := &customAppLinkInfo{Kind: customAppSniffKind(head), Size: uint64(n)} //nolint:gosec // a file's size
+	info := &customAppLinkInfo{Kind: customAppKindOfFile(tmp.Name(), head), Size: uint64(n)} //nolint:gosec // a file's size
+	if v := resp.Header.Get("ETag"); len(v) <= 255 && v == customCleanText(v, 255) {
+		info.ETag = v
+	}
+	if v := resp.Header.Get("Last-Modified"); len(v) <= 64 && v == customCleanText(v, 64) {
+		info.LastModified = v
+	}
 	if info.Kind == "" {
-		return nil, refuse("The link does not give a .msi, .exe or .pkg installer (a web page, perhaps). Use the vendor's direct download link")
+		return nil, refuse("The link does not give a .msi, .exe, .msix or .pkg installer (a web page, perhaps). Use the vendor's direct download link")
 	}
 	signer, err := customReadAppSigner(tmp.Name(), info.Kind)
 	switch {
@@ -157,6 +195,12 @@ func customAppCheckLink(ctx context.Context, link string) (*customAppLinkInfo, e
 		}
 		_ = tfr.Close()
 	}
+	if info.Kind == customAppKindMSIX {
+		if pkg, err := customReadMSIX(tmp.Name()); err == nil {
+			info.Name, info.Version = customCleanText(pkg.DisplayName, customAppNameMaxLen), pkg.Version
+			info.Inventory, info.Package, info.PackageV = customCleanText(pkg.DisplayName, 255), pkg.Name, pkg.Version
+		}
+	}
 	return info, nil
 }
 
@@ -176,15 +220,18 @@ func (a *customApp) useLink(link string, info *customAppLinkInfo) error {
 		}
 		a.Kind, a.Platform = info.Kind, customAppPlatformOfKind(info.Kind)
 		a.Inventory, a.BundleID, a.Size = info.Inventory, info.BundleID, info.Size
+		a.PackageName, a.PackageVersion = info.Package, info.PackageV
 	}
 	now := time.Now()
 	a.SourceURL, a.URLSigner, a.URLSignerID, a.LinkCheckedAt = link, info.Signer, info.SignerID, &now
 	a.LinkProblem, a.LinkProblemAt = "", nil
+	a.linkChecked(info, now)
 	return nil
 }
 
 func (a *customApp) dropLink() {
 	a.SourceURL, a.URLSigner, a.URLSignerID, a.LinkCheckedAt, a.LinkProblem, a.LinkProblemAt = "", "", "", nil, "", nil
+	a.LinkVersion, a.LinkETag, a.LinkLastModified, a.LinkRecheckAt, a.LinkCheckProblem = "", "", "", nil, ""
 }
 
 // customAppLinkNote records on the app that its link failed on a device (or works again).
@@ -277,7 +324,7 @@ func customDeleteAppFileEndpoint(ctx context.Context, request interface{}, _ fle
 		return customAppResponse{Err: &fleet.ConflictError{Message: "This app has no download link: without its file it could not be installed. Give it a link first, or remove the app."}}, nil
 	}
 	old := app.StoredName
-	app.StoredName, app.FileName, app.SHA256, app.Signer, app.Thumbprint = "", "", "", "", ""
+	app.StoredName, app.FileName, app.SHA256, app.Signer, app.Thumbprint, app.FileVersion = "", "", "", "", "", ""
 	ctx = context.WithoutCancel(ctx)
 	if err := customAppSave(ctx, app); err != nil {
 		return customAppResponse{Err: err}, nil

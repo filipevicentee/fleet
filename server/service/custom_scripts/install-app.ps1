@@ -12,7 +12,10 @@
 #      the device it is being installed on), and checks that it is the one in the catalog
 #      (SHA-256) and signed by the publisher the catalog expects.
 #   3. Installs it without asking anything (.msi: msiexec /qn; .exe: with the options IT
-#      set for the app), and removes the downloaded file.
+#      set for the app; .msix: for every user of the device, with
+#      Add-AppxProvisionedPackage), and removes the downloaded file. An .msix is skipped
+#      when the same or a newer version is there for every user already; if IT ticked it,
+#      older versions are taken off once the new one is in.
 #
 # What it answers, and Fleet goes by nothing else: "FLEET-APP-INSTALL v1", then
 # "result: installed" or "result: failed" with "reason: <keyword>". The words people read
@@ -26,6 +29,7 @@ param(
     [scriptblock]$LinkProvider,
     [scriptblock]$SignatureProvider,
     [scriptblock]$InstallProvider,
+    [scriptblock]$PackageProvider,
     [string]$NodeKeyFile,
     [string]$CertificateFile,
     [string]$WorkRoot,
@@ -61,6 +65,8 @@ function Finish {
     if ($Restart) { Write-Output 'restart: needed' }
     if ($script:Source) { Write-Output "source: $($script:Source)" }
     if ($script:UrlProblem) { Write-Output "url_problem: $($script:UrlProblem)" }
+    if ($script:Already) { Write-Output 'already: present' }
+    if ($script:OldVersion) { Write-Output "old_version: $($script:OldVersion)" }
     if ($Result -eq 'installed') { exit 0 }
     exit 1
 }
@@ -210,6 +216,8 @@ function Test-InstallerKind {
     $stream = [IO.File]::OpenRead($Path)
     try { $got = $stream.Read($head, 0, 8) } finally { $stream.Close() }
     if ($Wanted -eq 'exe') { return ($got -ge 2 -and $head[0] -eq 0x4D -and $head[1] -eq 0x5A) }
+    # An .msix is a ZIP file; what is in it is looked at before the install.
+    if ($Wanted -eq 'msix') { return ($got -ge 4 -and $head[0] -eq 0x50 -and $head[1] -eq 0x4B -and $head[2] -eq 3 -and $head[3] -eq 4) }
     return ($got -ge 8 -and [BitConverter]::ToString($head) -eq 'D0-CF-11-E0-A1-B1-1A-E1')
 }
 
@@ -241,6 +249,97 @@ function Invoke-Installer {
     return [int]$process.ExitCode
 }
 
+# --- .msix packages ---------------------------------------------------------------
+# An .msix is installed "for every user": Windows keeps it and gives it to each person at
+# their sign-in. These four are everything the script does with packages.
+
+function Get-MsixIdentity {
+    # The package's own name and version, read from the list of contents inside the file.
+    param([string]$Path)
+    if ($PackageProvider) { return (& $PackageProvider 'identity' $Path '') }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $entry = $zip.GetEntry('AppxManifest.xml')
+        if (-not $entry -or $entry.Length -gt 4MB) { throw 'no manifest' }
+        $reader = New-Object IO.StreamReader($entry.Open())
+        try { $text = $reader.ReadToEnd() } finally { $reader.Close() }
+    } finally {
+        $zip.Dispose()
+    }
+    # No document type definitions: they can make a small text unfold into gigabytes.
+    $settings = New-Object Xml.XmlReaderSettings
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $xml = New-Object Xml.XmlDocument
+    $xml.XmlResolver = $null
+    $source = New-Object IO.StringReader($text)
+    $xmlReader = [Xml.XmlReader]::Create($source, $settings)
+    try { $xml.Load($xmlReader) } finally { $xmlReader.Close() }
+    $identity = $xml.DocumentElement.SelectSingleNode("*[local-name()='Identity']")
+    return [pscustomobject]@{ Name = [string]$identity.GetAttribute('Name'); Version = [string]$identity.GetAttribute('Version') }
+}
+
+function Get-ProvisionedVersions {
+    # The versions of that package Windows holds for every user ('' when none).
+    param([string]$Name)
+    if ($PackageProvider) { return @(& $PackageProvider 'provisioned' $Name '') }
+    $found = @()
+    foreach ($p in @(Get-AppxProvisionedPackage -Online)) {
+        if ("$($p.DisplayName)" -eq $Name) { $found += [string]$p.Version }
+    }
+    return $found
+}
+
+function Remove-OlderPackages {
+    # Takes versions of that package older than $Version off the device: what Windows
+    # holds for every user, and what people have from it.
+    param([string]$Name, [version]$Version)
+    if ($PackageProvider) { $null = & $PackageProvider 'remove' $Name "$Version"; return }
+    if ($env:FLEET_CUSTOM_TEST_RUN) { throw 'This is a test run: nothing is removed.' }
+    foreach ($p in @(Get-AppxProvisionedPackage -Online)) {
+        if ("$($p.DisplayName)" -eq $Name -and [version]"$($p.Version)" -lt $Version) {
+            $null = Remove-AppxProvisionedPackage -Online -PackageName $p.PackageName
+        }
+    }
+    foreach ($p in @(Get-AppxPackage -AllUsers -Name $Name)) {
+        if ([version]"$($p.Version)" -lt $Version) { Remove-AppxPackage -Package $p.PackageFullName -AllUsers }
+    }
+}
+
+function Install-Msix {
+    param([string]$Path)
+    if ($PackageProvider) { $null = & $PackageProvider 'install' $Path ''; return }
+    if ($env:FLEET_CUSTOM_TEST_RUN) { throw 'This is a test run: nothing is installed.' }
+    $null = Add-AppxProvisionedPackage -Online -PackagePath $Path -SkipLicense
+}
+
+function Test-AlreadyThere {
+    # Whether Windows holds that package for every user in this version or a newer one.
+    param([string]$Name, [string]$Version)
+    $wanted = $null
+    if (-not $Name -or -not [version]::TryParse($Version, [ref]$wanted)) { return $false }
+    foreach ($v in @(Get-ProvisionedVersions $Name)) {
+        $have = $null
+        if ([version]::TryParse("$v", [ref]$have) -and $have -ge $wanted) { return $true }
+    }
+    return $false
+}
+
+$script:Source = ''
+$script:UrlProblem = ''
+$script:Already = $false
+$script:OldVersion = ''
+
+# 0. An .msix: when the version the catalog's package has (its file's, or what its link
+# gave when IT saved it), or a newer one, is there for every user, there is nothing to do
+# and nothing is downloaded. The catalog installs apps; it does not update them.
+if ($Kind -eq 'msix') {
+    $there = $false
+    try { $there = Test-AlreadyThere $PackageName $PackageVersion } catch { $there = $false }
+    if ($there) { $script:Already = $true; Finish 'installed' '' }
+}
+
 # 1. The agent's key, and a folder of our own.
 $keyOk = $false
 try { $keyOk = ([IO.File]::ReadAllText($NodeKeyFile)).Trim() -match '^[A-Za-z0-9+/=_-]{8,}$' } catch { }
@@ -262,8 +361,6 @@ $installer = Join-Path $WorkDir "installer.$Kind"
 # 2. The vendor's link first. It gives the vendor's current version, so there is no
 # SHA-256 to compare: Windows must accept the file's signature, and the signer must be
 # who signed it when IT saved the link.
-$script:Source = ''
-$script:UrlProblem = ''
 $sourceUrl = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($SourceUrlB64))
 if ($sourceUrl) {
     $why = ''
@@ -308,7 +405,42 @@ if ($SignerThumbprint) {
 }
 }
 
-# 4. Install.
+# 4. Install. An .msix: for every user, with no options; skipped when the same or a
+# newer version of what was downloaded is there already (a link gives the vendor's
+# current version, which the catalog cannot know beforehand).
+if ($Kind -eq 'msix') {
+    $identity = $null
+    try { $identity = Get-MsixIdentity $installer } catch { Finish 'failed' 'msix_unreadable' }
+    $new = $null
+    if (-not $identity -or "$($identity.Name)" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{2,49}$' -or -not [version]::TryParse("$($identity.Version)", [ref]$new)) {
+        Finish 'failed' 'msix_unreadable'
+    }
+    $there = $false
+    try { $there = Test-AlreadyThere "$($identity.Name)" "$($identity.Version)" } catch { $there = $false }
+    if ($there) { $script:Already = $true; Finish 'installed' '' }
+    $older = $false
+    if ($RemoveOld) {
+        try { foreach ($v in @(Get-ProvisionedVersions "$($identity.Name)")) { if ($v) { $older = $true } } } catch { }
+    }
+    try {
+        Install-Msix $installer
+    } catch {
+        $hresult = $null
+        try { $hresult = [int]$_.Exception.HResult } catch { }
+        Finish 'failed' 'installer_failed' $hresult
+    }
+    # Only once the new version is in: a device is never left with no version at all.
+    if ($RemoveOld) {
+        try {
+            # Also what people have from an older version without Windows holding it for everyone.
+            Remove-OlderPackages "$($identity.Name)" $new
+            if ($older) { $script:OldVersion = 'removed' }
+        } catch {
+            $script:OldVersion = 'not_removed'
+        }
+    }
+    Finish 'installed' '' 0 $false
+}
 $arguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ArgumentsB64))
 if ($Kind -eq 'msi') {
     $program = Join-Path $env:SystemRoot 'System32\msiexec.exe'

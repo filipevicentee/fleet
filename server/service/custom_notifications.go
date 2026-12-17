@@ -70,6 +70,11 @@ const (
 	// "Used by" email). Install failed: Subject is the app, Detail the reason.
 	customNotifyAppRequested     = "app_requested"
 	customNotifyAppInstallFailed = "app_install_failed"
+	// Devices behind: one entry per app (Subject) once devices have had an older version
+	// than the current one for longer than the grace period. Link changed: the installer
+	// behind an app's download link is now signed by someone else, or of another kind.
+	customNotifyAppBehind      = "app_devices_behind"
+	customNotifyAppLinkChanged = "app_link_changed"
 
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
@@ -140,7 +145,7 @@ func customNotificationNeedsAttention(kind string) bool {
 	case customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
 		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 		customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
-		customNotifyAppRequested, customNotifyAppInstallFailed:
+		customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged:
 		return true
 	}
 	return false
@@ -344,7 +349,7 @@ var customNotificationTypes = []string{
 	customNotifyEraseUnconfirmed, customNotifyEraseUnclear, customNotifyEraseDismissed,
 	customNotifyLockRequested, customNotifyLockDone, customNotifyLockLifted, customNotifyLockFailed,
 	customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
-	customNotifyAppRequested, customNotifyAppInstallFailed,
+	customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
 }
 
 // customNotificationColumns are columns added after the table first went out.
@@ -357,7 +362,7 @@ var customAttentionTypes = []string{
 	customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
 	customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 	customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
-	customNotifyAppRequested, customNotifyAppInstallFailed,
+	customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
 }
 
 func customListNotificationsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {

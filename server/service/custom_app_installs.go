@@ -55,6 +55,8 @@ const (
 	// Who asked: the person at the device, on its App catalog page, or IT.
 	customAppInstallByDevice = "device"
 	customAppInstallByAdmin  = "admin"
+	// Fleet itself, for an app whose "Fleet updates it" is on.
+	customAppInstallByUpdate = "update"
 
 	// customRunByDevice marks a script run that the device's own user started.
 	customRunByDevice = "device"
@@ -94,6 +96,7 @@ var customAppInstallReasons = map[string]string{
 	"url_not_signed":         "What the vendor's link gave has no vendor signature. Nothing was installed.",
 	"url_signature_invalid":  "The device does not accept the vendor signature of what the link gave. Nothing was installed.",
 	"url_signer_mismatch":    "What the vendor's link gave is signed by someone else than when the link was checked. Nothing was installed.",
+	"msix_unreadable":        "The .msix could not be read on the device (its list of contents is missing or damaged). Nothing was installed.",
 	"installer_failed":       "The installer ended with an error.",
 	"installer_not_run":      "The installer could not be started.",
 	customAppReasonNoAnswer:  "The device did not answer in time.",
@@ -190,7 +193,24 @@ func customRenderInstallApp(app *customApp, installID uint64, serverURL string, 
 	base := strings.TrimRight(serverURL, "/")
 	id := strconv.FormatUint(installID, 10)
 	switch app.Kind {
-	case customAppKindMSI, customAppKindEXE:
+	case customAppKindMSI, customAppKindEXE, customAppKindMSIX:
+		// What an .msix is called and its version, when the catalog knows them: the device
+		// can then tell "the same or a newer one is there" before it downloads anything.
+		pkgName, pkgVersion, removeOld := "", "", ""
+		if app.Kind == customAppKindMSIX {
+			if customMSIXNameRE.MatchString(app.PackageName) {
+				pkgName = app.PackageName
+			}
+			if pkgName != "" && customMSIXVersionRE.MatchString(app.PackageVersion) {
+				pkgVersion = app.PackageVersion
+			}
+			if app.RemoveOld {
+				removeOld = "1"
+			}
+			if app.InstallArgs != "" {
+				return "", "", errors.New("an .msix takes no install options")
+			}
+		}
 		header := "$InstallId = '" + id + "'\n" +
 			"$ServerUrl = '" + base + "'\n" +
 			"$Sha256 = '" + sha + "'\n" +
@@ -199,7 +219,10 @@ func customRenderInstallApp(app *customApp, installID uint64, serverURL string, 
 			"$SignerThumbprint = '" + thumbprint + "'\n" +
 			"$HasFile = '" + fileFlag + "'\n" +
 			"$SourceUrlB64 = '" + b64(app.SourceURL) + "'\n" +
-			"$UrlSignerId = '" + app.URLSignerID + "'\n"
+			"$UrlSignerId = '" + app.URLSignerID + "'\n" +
+			"$PackageName = '" + pkgName + "'\n" +
+			"$PackageVersion = '" + pkgVersion + "'\n" +
+			"$RemoveOld = '" + removeOld + "'\n"
 		return customFillInstallScript(customScriptInstallApp, customInstallAppPS1, header)
 	case customAppKindPKG:
 		header := "INSTALL_ID='" + id + "'\n" +
@@ -263,10 +286,10 @@ func customAppQueueInstall(ctx context.Context, host *fleet.Host, app *customApp
 	// "Installing…" until the sweep finds it.
 	ctx = context.WithoutCancel(ctx)
 	res, err := customCore.db.ExecContext(ctx, `
-INSERT INTO custom_app_installs (app_id, app_name, app_version, sha256, host_id, status, source, requested_by, pending_key)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO custom_app_installs (app_id, app_name, app_version, sha256, host_id, status, source, requested_by, pending_key, target_version)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		app.ID, app.Name, app.Version, app.SHA256, host.ID, customAppInstallPending, source, customCleanText(email, 255),
-		customAppPendingKey(host.ID, app.ID))
+		customAppPendingKey(host.ID, app.ID), app.CurrentVersion)
 	var mysqlErr *mysql_driver.MySQLError
 	switch {
 	case errors.As(err, &mysqlErr) && mysqlErr.Number == 1062:
@@ -300,8 +323,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		return nil, &fleet.BadRequestError{Message: "The install could not be prepared: " + err.Error() + "."}
 	}
 	runSource := customRunByUser
-	if source == customAppInstallByDevice {
+	switch source {
+	case customAppInstallByDevice:
 		runSource = customRunByDevice
+	case customAppInstallByUpdate:
+		runSource = customRunBySystem
 	}
 	run, err := customQueueScript(ctx, customScriptJob{
 		Host: host, Script: script, Contents: contents, Source: runSource, User: user, Email: email, Subject: app.Name,
@@ -367,6 +393,31 @@ func customParseAppInstall(output string) (status, reason string, installerExit 
 	return customAppInstallFailed, customAppReasonUnclear, nil, false
 }
 
+const customAppWordsAlready = "Nothing to do: the same or a newer version is already installed for every user."
+
+// customParseAppInstallNotes reads what else the device said about an install that
+// worked: that nothing had to be done (the same or a newer version of the package was
+// there for every user), and what became of an older version it was to remove first.
+func customParseAppInstallNotes(output string) (already bool, oldVersion string) {
+	at := strings.LastIndex(output, customAppInstallMarker)
+	if at < 0 {
+		return false, ""
+	}
+	for _, line := range strings.Split(output[at:], "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ": ")
+		if !ok {
+			continue
+		}
+		switch {
+		case key == "already" && value == "present":
+			already = true
+		case key == "old_version" && (value == "removed" || value == "not_removed"):
+			oldVersion = value
+		}
+	}
+	return already, oldVersion
+}
+
 // customParseAppInstallLink reads from the device's answer where the installer came from
 // ("url" or "file"), and the keyword of why the vendor's link was not used, if it failed.
 func customParseAppInstallLink(output string) (source, linkProblem string) {
@@ -427,6 +478,16 @@ func customAppInstallsOnScriptResult(ctx context.Context, run *customScriptRun, 
 		}
 	case source == "url" && status == customAppInstallInstalled:
 		customAppLinkNote(ctx, install.AppID, "")
+	}
+	if status == customAppInstallInstalled {
+		switch already, old := customParseAppInstallNotes(output); {
+		case already:
+			words = customAppWordsAlready
+		case old == "removed":
+			words += " The older version was removed."
+		case old == "not_removed":
+			words += " The older version could not be removed; Windows replaces it by itself."
+		}
 	}
 	if status != customAppInstallInstalled {
 		words = customAppReasonWords(reason, installerExit)

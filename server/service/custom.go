@@ -111,12 +111,13 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customLockTables...)
 	stmts = append(stmts, customBuiltinPolicyTables...)
 	stmts = append(stmts, customAppCatalogTables...)
+	stmts = append(stmts, customAppVersionTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
 		}
 	}
-	return customCoreEnsureColumns(ctx, slices.Concat(customPasswordColumns, customNotificationColumns))
+	return customCoreEnsureColumns(ctx, slices.Concat(customPasswordColumns, customNotificationColumns, customAppAddedColumns))
 }
 
 // customColumn is a column that was added to one of our tables after the table first
@@ -226,6 +227,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("locked devices", customLocksSweep)
 	step("built-in policies as written", customBuiltinPoliciesSweep)
 	step("app installs nobody answered", customAppInstallsSweep)
+	step("app versions", customAppVersionsSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}

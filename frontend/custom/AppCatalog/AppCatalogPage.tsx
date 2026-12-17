@@ -364,7 +364,7 @@ const AppCatalogPage = () => {
           emptyComponent={() => (
             <EmptyState
               header="No apps yet"
-              info="Add an app by the vendor's download link, an installer file (.msi or .exe for Windows, .pkg for Mac), or both. People then install it from the App catalog entry of the tray icon on their device."
+              info="Add an app by the vendor's download link, an installer file (.msi, .exe or .msix for Windows, .pkg for Mac), or both. People then install it from the App catalog entry of the tray icon on their device."
             />
           )}
         />

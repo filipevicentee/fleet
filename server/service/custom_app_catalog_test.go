@@ -362,8 +362,20 @@ $install = {
     if ($cfg.installThrows) { throw 'cannot start' }
     return [int]$cfg.installerExit
 }.GetNewClosure()
+# What the script does with .msix packages: nothing of it touches Windows here.
+$package = {
+    param($What, $A, $B)
+    Add-Content -LiteralPath $log -Value "package|$What|$A|$B"
+    if ($What -eq 'identity') {
+        if ($cfg.identityThrows) { throw 'cannot read' }
+        return [pscustomobject]@{ Name = $cfg.identityName; Version = $cfg.identityVersion }
+    }
+    if ($What -eq 'provisioned') { return @($cfg.provisioned) }
+    if ($What -eq 'remove' -and $cfg.removeThrows) { throw 'cannot remove' }
+    if ($What -eq 'install' -and $cfg.installThrows) { throw 'cannot install' }
+}.GetNewClosure()
 $params = @{ NodeKeyFile = $cfg.nodeKeyFile; WorkRoot = $cfg.workRoot; CertificateFile = $cfg.certificateFile }
-if ($cfg.standIns) { $params.DownloadProvider = $download; $params.LinkProvider = $link; $params.SignatureProvider = $signature; $params.InstallProvider = $install }
+if ($cfg.standIns) { $params.DownloadProvider = $download; $params.LinkProvider = $link; $params.SignatureProvider = $signature; $params.InstallProvider = $install; $params.PackageProvider = $package }
 if ($cfg.realDownload) { $params.SignatureProvider = $signature; $params.InstallProvider = $install; $params.StopAfterDownload = $true }
 if ($cfg.onlyDownloadStandIn) { $params.DownloadProvider = $download; $params.LinkProvider = $link; $params.SignatureProvider = $signature }
 & $cfg.script @params
@@ -371,26 +383,31 @@ if ($cfg.onlyDownloadStandIn) { $params.DownloadProvider = $download; $params.Li
 `
 
 type customAppPSConfig struct {
-	LinkAnswer          string `json:"linkAnswer"`
-	LinkSource          string `json:"linkSource"`
-	LinkSignatureStatus string `json:"linkSignatureStatus"`
-	LinkSignatureName   string `json:"linkSignatureName"`
-	Script              string `json:"script"`
-	Log                 string `json:"log"`
-	Source              string `json:"source"`
-	NodeKeyFile         string `json:"nodeKeyFile"`
-	WorkRoot            string `json:"workRoot"`
-	CertificateFile     string `json:"certificateFile"`
-	ExpectFile          string `json:"expectFile"`
-	DownloadAnswer      string `json:"downloadAnswer"`
-	SignatureStatus     string `json:"signatureStatus"`
-	SignatureThumbprint string `json:"signatureThumbprint"`
-	SignatureThrows     bool   `json:"signatureThrows"`
-	InstallerExit       int    `json:"installerExit"`
-	InstallThrows       bool   `json:"installThrows"`
-	StandIns            bool   `json:"standIns"`
-	RealDownload        bool   `json:"realDownload"`
-	OnlyDownloadStandIn bool   `json:"onlyDownloadStandIn"`
+	Provisioned         []string `json:"provisioned"`
+	IdentityName        string   `json:"identityName"`
+	IdentityVersion     string   `json:"identityVersion"`
+	IdentityThrows      bool     `json:"identityThrows"`
+	RemoveThrows        bool     `json:"removeThrows"`
+	LinkAnswer          string   `json:"linkAnswer"`
+	LinkSource          string   `json:"linkSource"`
+	LinkSignatureStatus string   `json:"linkSignatureStatus"`
+	LinkSignatureName   string   `json:"linkSignatureName"`
+	Script              string   `json:"script"`
+	Log                 string   `json:"log"`
+	Source              string   `json:"source"`
+	NodeKeyFile         string   `json:"nodeKeyFile"`
+	WorkRoot            string   `json:"workRoot"`
+	CertificateFile     string   `json:"certificateFile"`
+	ExpectFile          string   `json:"expectFile"`
+	DownloadAnswer      string   `json:"downloadAnswer"`
+	SignatureStatus     string   `json:"signatureStatus"`
+	SignatureThumbprint string   `json:"signatureThumbprint"`
+	SignatureThrows     bool     `json:"signatureThrows"`
+	InstallerExit       int      `json:"installerExit"`
+	InstallThrows       bool     `json:"installThrows"`
+	StandIns            bool     `json:"standIns"`
+	RealDownload        bool     `json:"realDownload"`
+	OnlyDownloadStandIn bool     `json:"onlyDownloadStandIn"`
 }
 
 type customAppPSRun struct {
@@ -419,6 +436,7 @@ func newCustomAppPSRun(t *testing.T) *customAppPSRun {
 	// What a vendor's link "gives": the first bytes of an .exe and of an .msi, and a web page.
 	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "link.exe"), []byte("MZ\x90\x00not really a program"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "link.msi"), []byte("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1not really"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "link.msix"), []byte("PK\x03\x04not really a package"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "link.html"), []byte("<html>Download starting...</html>"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "node-key.txt"), []byte("AgentKey0123456789abcdef\r\n"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(r.dir, "work"), 0o700))

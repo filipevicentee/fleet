@@ -77,6 +77,7 @@ const AppFormModal = ({
   const [allGroups, setAllGroups] = useState(app?.all_groups ?? true);
   const [groupIds, setGroupIds] = useState<number[]>(app?.group_ids ?? []);
   const [allowUnsigned, setAllowUnsigned] = useState(false);
+  const [removeOld, setRemoveOld] = useState(app?.remove_old ?? false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [progress, setProgress] = useState<number | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -84,6 +85,8 @@ const AppFormModal = ({
   // What kind of installer the settings are for: the chosen file's, else the app's.
   const kind =
     (file && kindOfFile(file.name)) || app?.kind || kindOfLink(link) || "";
+  // A .pkg and an .msix take no install options.
+  const takesOptions = kind !== "pkg" && kind !== "msix";
   const linkChanged = withLink && link.trim() !== (app?.url ?? "");
 
   const clearError = (field: string) =>
@@ -96,7 +99,8 @@ const AppFormModal = ({
 
   // Said when the file is chosen: the uploader shows no error beside a chosen file.
   const fileProblem = (chosen: File) => {
-    if (!kindOfFile(chosen.name)) return "Choose a .msi, .exe or .pkg file";
+    if (!kindOfFile(chosen.name))
+      return "Choose a .msi, .exe, .msix or .pkg file";
     if (chosen.size > maxSize) {
       return `Choose a file of ${formatSize(maxSize)} or less`;
     }
@@ -138,7 +142,8 @@ const AppFormModal = ({
       settings.group_ids = allGroups ? [] : groupIds;
     }
     if (version.trim() || mode === "edit") settings.version = version.trim();
-    if (kind !== "pkg") settings.install_args = installArgs.trim();
+    settings.install_args = takesOptions ? installArgs.trim() : "";
+    if (withSettings && kind === "msix") settings.remove_old = removeOld;
     if (file) settings.allow_unsigned = allowUnsigned;
     if (mode === "add" && link.trim()) settings.url = link.trim();
     if (mode === "edit" && linkChanged) settings.url = link.trim();
@@ -219,7 +224,7 @@ const AppFormModal = ({
             onFocus={() => clearError("url")}
             disabled={isSaving}
             inputOptions={{ maxLength: URL_MAX_LENGTH }}
-            helpText="The vendor's direct link to the installer (.msi, .exe or .pkg), best one that always gives the current version. Devices download from it first. The installer must be signed by its vendor: Fleet notes who signed it now, and devices install only what the same vendor signed."
+            helpText="The vendor's direct link to the installer (.msi, .exe, .msix or .pkg), best one that always gives the current version. Devices download from it first. The installer must be signed by its vendor: Fleet notes who signed it now, and devices install only what the same vendor signed."
           />
         )}
         {mode === "add" && !filesReady && (
@@ -239,11 +244,11 @@ const AppFormModal = ({
         {withFile && (
           <FileUploader
             graphicName="file-pkg"
-            accept=".msi,.exe,.pkg"
+            accept=".msi,.exe,.msix,.pkg"
             message={
               mode === "add"
-                ? "Fallback file, used when the link does not work or there is none: .msi or .exe (Windows), .pkg (Mac)"
-                : ".msi or .exe (Windows), .pkg (Mac)"
+                ? "Fallback file, used when the link does not work or there is none: .msi, .exe or .msix (Windows), .pkg (Mac)"
+                : ".msi, .exe or .msix (Windows), .pkg (Mac)"
             }
             buttonMessage="Choose file"
             buttonType="secondary"
@@ -299,7 +304,7 @@ const AppFormModal = ({
               : "Leave empty to use the version the installer gives itself."
           }
         />
-        {kind !== "pkg" && (
+        {takesOptions && (
           <InputField
             name="install_args"
             label="Silent install options"
@@ -313,9 +318,28 @@ const AppFormModal = ({
             helpText={
               kind === "exe"
                 ? "An .exe needs the vendor's options for installing without any window or question, for example /S, /silent or /quiet /norestart."
-                : "An .msi is always installed with /qn /norestart. Add more only if the vendor asks for it; an .exe needs its own options here."
+                : "An .msi is always installed with /qn /norestart. Add more only if the vendor asks for it; an .exe needs its own options here. An .msix takes none."
             }
           />
+        )}
+        {kind === "msix" && (
+          <p className={`${baseClass}__note`}>
+            An .msix is installed for every user of the device and takes no
+            install options. A device that already has the same or a newer
+            version for every user is left as it is.
+          </p>
+        )}
+        {withSettings && kind === "msix" && (
+          <Checkbox
+            name="remove_old"
+            ariaLabel="Remove the older version too"
+            value={removeOld}
+            disabled={isSaving}
+            onChange={() => setRemoveOld(!removeOld)}
+            helpText="Once the new version is installed, older versions of this same package are taken off the device, for every user. People lose the settings and sign-in they had in the old version. Without the tick Windows moves each person to the new version by itself."
+          >
+            Remove the older version too
+          </Checkbox>
         )}
         {withSettings && (
           <div className={`${baseClass}__groups`}>

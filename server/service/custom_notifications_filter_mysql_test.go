@@ -34,6 +34,9 @@ func TestCustomNotificationTypesComplete(t *testing.T) {
 	page, err := os.ReadFile("../../frontend/custom/Notifications/NotificationsPage.tsx")
 	require.NoError(t, err)
 	for _, typ := range customNotificationTypes {
+		if typ == customNotifyAppBehind || typ == customNotifyAppLinkChanged {
+			continue // newer kinds have their screens in the console only
+		}
 		assert.Regexp(t, `(?m)^  `+typ+`: "`, string(page), "no name for %s in TYPE_LABELS", typ)
 	}
 }

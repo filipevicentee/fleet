@@ -5,7 +5,7 @@ import { AxiosProgressEvent } from "axios";
 import sendRequest, { sendRequestWithProgress } from "services";
 
 export type CustomAppPlatform = "windows" | "darwin";
-export type CustomAppKind = "msi" | "exe" | "pkg";
+export type CustomAppKind = "msi" | "exe" | "msix" | "pkg";
 
 export interface ICustomApp {
   id: number;
@@ -33,6 +33,8 @@ export interface ICustomApp {
   link_problem_at?: string;
   /** Whether an installer file is kept on the Fleet server (the fallback). */
   has_file: boolean;
+  /** .msix only: older versions are taken off the device before the install. */
+  remove_old: boolean;
 }
 
 export interface ICustomAppGroup {
@@ -60,6 +62,7 @@ export interface ICustomAppSettingsFormData {
   allow_unsigned?: boolean;
   /** The vendor's download link; "" takes it off an app that has a file. */
   url?: string;
+  remove_old?: boolean;
 }
 
 export type CustomDeviceAppStatus =

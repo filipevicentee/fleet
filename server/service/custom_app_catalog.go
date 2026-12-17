@@ -123,6 +123,18 @@ CREATE TABLE IF NOT EXISTS custom_apps (
   link_problem      VARCHAR(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   link_problem_at   TIMESTAMP(6) NULL,
   created_at        TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  package_name      VARCHAR(100) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  package_version   VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  remove_old        TINYINT(1) NOT NULL DEFAULT 0,
+  software_title_id     INT UNSIGNED NOT NULL DEFAULT 0,
+  software_title_manual TINYINT(1) NOT NULL DEFAULT 0,
+  file_version          VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  link_version          VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  link_etag             VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  link_last_modified    VARCHAR(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  link_recheck_at       TIMESTAMP(6) NULL,
+  link_check_problem    VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  fleet_updates         TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   UNIQUE KEY idx_custom_apps_name (name, platform)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`, `
@@ -152,6 +164,23 @@ CREATE TABLE IF NOT EXISTS custom_app_installs (
   KEY idx_custom_app_installs_host (host_id, app_id, id),
   KEY idx_custom_app_installs_run (run_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`}
+
+// customAppAddedColumns came after the table first went out to a server (custom14).
+var customAppAddedColumns = []customColumn{
+	{"custom_apps", "package_name", "VARCHAR(100) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "package_version", "VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "remove_old", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_apps", "software_title_id", "INT UNSIGNED NOT NULL DEFAULT 0"},
+	{"custom_apps", "software_title_manual", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_apps", "file_version", "VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "link_version", "VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "link_etag", "VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "link_last_modified", "VARCHAR(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "link_recheck_at", "TIMESTAMP(6) NULL"},
+	{"custom_apps", "link_check_problem", "VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "fleet_updates", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_app_installs", "target_version", "VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+}
 
 // customApp is one app of the catalog.
 type customApp struct {
@@ -187,6 +216,16 @@ type customApp struct {
 	LinkProblem      string     `json:"-" db:"link_problem"`
 	LinkProblemAt    *time.Time `json:"link_problem_at,omitempty" db:"link_problem_at"`
 	LinkProblemWords string     `json:"link_problem,omitempty" db:"-"`
+	// PackageName is an .msix package's own name, by which a device tells whether the same
+	// or a newer version is there already.
+	PackageName string `json:"-" db:"package_name"`
+	// PackageVersion is the version the package itself gives (of the file, or of what the
+	// link gave when it was checked): never what IT typed as the version to show.
+	PackageVersion string `json:"-" db:"package_version"`
+	// RemoveOld (.msix only): older versions of the package are taken off the device, for
+	// every user, before the new one is installed.
+	RemoveOld bool `json:"remove_old" db:"remove_old"`
+	customAppVersionFields
 	// HasFile says whether an installer file is kept on the Fleet server for the app.
 	HasFile bool `json:"has_file" db:"-"`
 	// GroupIDs are the groups the app is offered to when AllGroups is off.
@@ -195,7 +234,8 @@ type customApp struct {
 
 const customAppColumns = `id, name, platform, kind, version, file_name, stored_name, size, sha256, install_args,
   signer, signer_thumbprint, inventory_name, bundle_id, all_groups, uploaded_by, uploaded_at,
-  source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at`
+  source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at, package_name, package_version, remove_old,
+  software_title_id, software_title_manual, file_version, link_version, link_etag, link_last_modified, link_recheck_at, link_check_problem, fleet_updates`
 
 func customAppPlatformOfKind(kind string) string {
 	if kind == customAppKindPKG {
@@ -232,7 +272,7 @@ func customAppTextProblem(text string, maxRunes int) string {
 }
 
 // customAppStoredNameRE is the form of the names we give installer files in the folder.
-var customAppStoredNameRE = regexp.MustCompile(`^[0-9a-f]{32}\.(msi|exe|pkg)$`)
+var customAppStoredNameRE = regexp.MustCompile(`^[0-9a-f]{32}\.(msi|exe|msix|pkg)$`)
 
 func customAppPath(storedName string) string {
 	return filepath.Join(customAppCatalog.dir, storedName)
@@ -283,6 +323,7 @@ SELECT ag.app_id, ag.group_id FROM custom_app_groups ag JOIN custom_groups g ON 
 			app.GroupIDs = []uint{}
 		}
 		app.HasFile = app.StoredName != ""
+		app.fillVersion(ctx)
 		if app.LinkProblem != "" {
 			app.LinkProblemWords = customAppReasonWords(app.LinkProblem, nil)
 		}
@@ -334,6 +375,8 @@ func attachCustomAppCatalogRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	ue.DELETE("/api/_version_/fleet/custom/apps/{id:[0-9]+}", customDeleteAppEndpoint, customAppRequest{})
 	ue.DELETE("/api/_version_/fleet/custom/apps/{id:[0-9]+}/file", customDeleteAppFileEndpoint, customAppRequest{})
 	ue.POST("/api/_version_/fleet/custom/apps/{id:[0-9]+}/install", customInstallAppEndpoint, customInstallAppRequest{})
+	ue.GET("/api/_version_/fleet/custom/apps/{id:[0-9]+}/devices", customAppDevicesEndpoint, customAppRequest{})
+	ue.GET("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/apps", customHostAppsEndpoint, customAppRequest{})
 }
 
 // attachCustomUploadRoutes gets an endpointer without Fleet's limit on the size of a
@@ -391,6 +434,7 @@ func attachCustomUploadRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	// These two may check a download link, which takes as long as the download.
 	ue.POST("/api/_version_/fleet/custom/apps/link", customAddLinkAppEndpoint, customAddLinkAppRequest{})
 	ue.PATCH("/api/_version_/fleet/custom/apps/{id:[0-9]+}", customEditAppEndpoint, customEditAppRequest{})
+	ue.POST("/api/_version_/fleet/custom/apps/{id:[0-9]+}/check_link", customAppCheckLinkNowEndpoint, customAppRequest{})
 }
 
 type customAppGroup struct {
@@ -416,6 +460,9 @@ func customListAppsEndpoint(ctx context.Context, _ interface{}, _ fleet.Service)
 	}
 	apps, err := customAppsList(ctx)
 	if err != nil {
+		return customListAppsResponse{Err: err}, nil
+	}
+	if err := customAppsFillCounts(ctx, apps); err != nil {
 		return customListAppsResponse{Err: err}, nil
 	}
 	groups := []customAppGroup{}
@@ -447,6 +494,12 @@ type customAppSettings struct {
 	GroupIDs    *[]uint `json:"group_ids"`
 	// URL is the vendor's download link; "" takes it off an app that has a file.
 	URL *string `json:"url"`
+	// RemoveOld: see customApp. Only an .msix can have it.
+	RemoveOld *bool `json:"remove_old"`
+	// SoftwareTitleID: the entry of Fleet's software list the app points to; 0 = found by name again.
+	SoftwareTitleID *uint `json:"software_title_id"`
+	// FleetUpdates: Fleet installs the current version on devices that have an older one.
+	FleetUpdates *bool `json:"fleet_updates"`
 }
 
 // apply checks the settings and puts them on the app.
@@ -463,6 +516,20 @@ func (s customAppSettings) apply(ctx context.Context, app *customApp) error {
 	}
 	if s.AllGroups != nil {
 		app.AllGroups = *s.AllGroups
+	}
+	if s.RemoveOld != nil {
+		app.RemoveOld = *s.RemoveOld
+	}
+	if s.FleetUpdates != nil {
+		app.FleetUpdates = *s.FleetUpdates
+	}
+	if s.SoftwareTitleID != nil {
+		if err := app.pointTo(ctx, *s.SoftwareTitleID); err != nil {
+			return err
+		}
+	}
+	if app.Kind != customAppKindMSIX {
+		app.RemoveOld = false
 	}
 	if s.GroupIDs != nil {
 		app.GroupIDs = slices.Compact(slices.Sorted(slices.Values(*s.GroupIDs)))
@@ -481,6 +548,8 @@ func (s customAppSettings) apply(ctx context.Context, app *customApp) error {
 	switch {
 	case app.Kind == customAppKindEXE && app.InstallArgs == "":
 		invalid.Append("install_args", "Enter the options that make this .exe install without asking anything (for example /S)")
+	case app.Kind == customAppKindMSIX && app.InstallArgs != "":
+		invalid.Append("install_args", "An .msix takes no install options")
 	case app.Kind == customAppKindPKG && app.InstallArgs != "":
 		invalid.Append("install_args", "A .pkg takes no install options")
 	}
@@ -517,11 +586,12 @@ func customAppSave(ctx context.Context, app *customApp) error {
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO custom_apps (name, platform, kind, version, file_name, stored_name, size, sha256, install_args,
   signer, signer_thumbprint, inventory_name, bundle_id, all_groups, uploaded_by, uploaded_at,
-  source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), ?, ?, ?, ?, ?, ?)`,
+  source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at, package_name, package_version, remove_old)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			app.Name, app.Platform, app.Kind, app.Version, app.FileName, app.StoredName, app.Size, app.SHA256, app.InstallArgs,
 			app.Signer, app.Thumbprint, app.Inventory, app.BundleID, app.AllGroups, app.UploadedBy,
-			app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt, app.LinkProblem, app.LinkProblemAt)
+			app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt, app.LinkProblem, app.LinkProblemAt,
+			app.PackageName, app.PackageVersion, app.RemoveOld)
 		if err != nil {
 			return customAppSaveError(ctx, err)
 		}
@@ -531,11 +601,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), ?, ?, ?, ?, ?, ?)`,
 		_, err := tx.ExecContext(ctx, `
 UPDATE custom_apps SET name = ?, kind = ?, version = ?, file_name = ?, stored_name = ?, size = ?, sha256 = ?, install_args = ?,
   signer = ?, signer_thumbprint = ?, inventory_name = ?, bundle_id = ?, all_groups = ?, uploaded_by = ?, uploaded_at = ?,
-  source_url = ?, url_signer = ?, url_signer_id = ?, link_checked_at = ?, link_problem = ?, link_problem_at = ?
+  source_url = ?, url_signer = ?, url_signer_id = ?, link_checked_at = ?, link_problem = ?, link_problem_at = ?,
+  package_name = ?, package_version = ?, remove_old = ?
 WHERE id = ?`,
 			app.Name, app.Kind, app.Version, app.FileName, app.StoredName, app.Size, app.SHA256, app.InstallArgs,
 			app.Signer, app.Thumbprint, app.Inventory, app.BundleID, app.AllGroups, app.UploadedBy, app.UploadedAt,
-			app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt, app.LinkProblem, app.LinkProblemAt, app.ID)
+			app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt, app.LinkProblem, app.LinkProblemAt,
+			app.PackageName, app.PackageVersion, app.RemoveOld, app.ID)
 		if err != nil {
 			return customAppSaveError(ctx, err)
 		}
@@ -548,7 +620,14 @@ WHERE id = ?`,
 			return ctxerr.Wrap(ctx, err, "insert app group")
 		}
 	}
-	return ctxerr.Wrap(ctx, tx.Commit(), "commit app")
+	if err := customAppSaveVersionFields(ctx, tx, app); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return ctxerr.Wrap(ctx, err, "commit app")
+	}
+	app.fillVersion(ctx)
+	return nil
 }
 
 func customAppSaveError(ctx context.Context, err error) error {
@@ -804,9 +883,9 @@ func customUploadAppEndpoint(ctx context.Context, request interface{}, _ fleet.S
 	if req.Problem != nil {
 		return fail(req.Problem)
 	}
-	kind := customAppSniffKind(req.Head)
+	kind := customAppKindOfFile(req.TempPath, req.Head)
 	if kind == "" {
-		return fail(fleet.NewInvalidArgumentError("file", "Choose a .msi or .exe installer (Windows) or a .pkg installer (Mac)"))
+		return fail(fleet.NewInvalidArgumentError("file", "Choose a .msi, .exe or .msix installer (Windows) or a .pkg installer (Mac)"))
 	}
 
 	// A download link sent along with the file is checked before anything is changed.
@@ -865,6 +944,15 @@ func customUploadAppEndpoint(ctx context.Context, request interface{}, _ fleet.S
 		}
 		_ = tfr.Close()
 	}
+	app.FileVersion = readVersion
+	app.PackageName, app.PackageVersion = "", ""
+	if kind == customAppKindMSIX {
+		if pkg, err := customReadMSIX(req.TempPath); err == nil {
+			readName, readVersion = customCleanText(pkg.DisplayName, customAppNameMaxLen), pkg.Version
+			app.Inventory, app.PackageName, app.PackageVersion = customCleanText(pkg.DisplayName, 255), pkg.Name, pkg.Version
+			app.FileVersion = pkg.Version
+		}
+	}
 	if req.ID == 0 && (req.Settings.Name == nil || strings.TrimSpace(*req.Settings.Name) == "") {
 		if readName == "" {
 			readName = strings.TrimSuffix(app.FileName, filepath.Ext(app.FileName))
@@ -894,6 +982,7 @@ func customUploadAppEndpoint(ctx context.Context, request interface{}, _ fleet.S
 	if info != nil {
 		now := time.Now()
 		app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt = link, info.Signer, info.SignerID, &now
+		app.linkChecked(info, now)
 	}
 	if err := req.Settings.apply(ctx, app); err != nil {
 		return fail(err)

@@ -42,6 +42,7 @@ const app = (id: number, patch: Partial<ICustomApp>): ICustomApp => ({
   url: "",
   url_signer: "",
   has_file: true,
+  remove_old: false,
   ...patch,
 });
 
@@ -100,6 +101,7 @@ describe("helpers", () => {
     expect(formatSize(1600000)).toBe("1.5 MB");
     expect(formatSize(120 * 1024 * 1024)).toBe("120 MB");
     expect(formatSize(4 * 1024 * 1024 * 1024)).toBe("4.0 GB");
+    expect(kindOfFile("Slack.MSIX")).toBe("msix");
     expect(kindOfFile("Setup.EXE")).toBe("exe");
     expect(kindOfFile("app.dmg")).toBe("");
   });
@@ -153,6 +155,41 @@ describe("AppCatalogPage", () => {
     );
     expect(await row("Notepad++")).toHaveTextContent(/npp\.example\.org.*Link/);
     expect(await row("Notepad++")).not.toHaveTextContent("then file");
+  });
+
+  it("takes an .msix with no install options, and offers to remove the older version too", async () => {
+    const { user } = renderAs("admin")(<AppCatalogPage />);
+    await screen.findByText("Slack");
+    await user.click(screen.getByRole("button", { name: "Add app" }));
+    await screen.findByText("Choose file");
+    const dialog = document.querySelector(".modal__content") as HTMLElement;
+    expect(
+      screen.queryByRole("checkbox", { name: "Remove the older version too" })
+    ).not.toBeInTheDocument();
+    await user.upload(
+      dialog.querySelector('input[type="file"]') as HTMLInputElement,
+      installer("Slack.msix")
+    );
+    expect(
+      await screen.findByText(/installed for every user of the device/)
+    ).toBeVisible();
+    expect(
+      screen.queryByText("Silent install options")
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("checkbox", { name: "Remove the older version too" })
+    );
+    await user.click(
+      Array.from(dialog.querySelectorAll("button")).find(
+        (b) => b.getAttribute("type") === "submit"
+      ) as HTMLElement
+    );
+    await waitFor(() => expect(mockedAPI.add).toHaveBeenCalledTimes(1));
+    expect(mockedAPI.add.mock.calls[0][0].name).toBe("Slack.msix");
+    expect(mockedAPI.add.mock.calls[0][1]).toMatchObject({
+      install_args: "",
+      remove_old: true,
+    });
   });
 
   it("lets a file go only while a link stays, and a file come only with a folder", () => {

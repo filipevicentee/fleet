@@ -40,6 +40,7 @@ func customTestVendorSite(t *testing.T) *httptest.Server {
 	msi, err := os.ReadFile("testdata/software-installers/fleet-osquery.msi")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tool.msi"), msi, 0o600))
+	customTestMSIX(t, filepath.Join(dir, "chat"), "com.example.chat", "4.41.105.0", "Example Chat", "Example Software Ltd")
 	mux := http.NewServeMux()
 	mux.Handle("/files/", http.StripPrefix("/files/", http.FileServer(http.Dir(dir))))
 	mux.HandleFunc("/page", func(w http.ResponseWriter, _ *http.Request) {
@@ -57,6 +58,9 @@ func customTestVendorSite(t *testing.T) *httptest.Server {
 	t.Cleanup(site.Close)
 	return site
 }
+
+// customTestVendorMSIX is where the vendor's site has its .msix.
+const customTestVendorMSIX = "/files/chat"
 
 func (c *customAppTest) addLink(ctx context.Context, settings customAppSettings) (*customApp, error) {
 	c.t.Helper()
@@ -97,7 +101,7 @@ func TestCustomAppCatalogLinksMySQL(t *testing.T) {
 	require.Error(t, err)
 	for path, want := range map[string]string{
 		"/files/plain.exe": "not signed by its vendor",
-		"/page":            "does not give a .msi, .exe or .pkg",
+		"/page":            "does not give a .msi, .exe, .msix or .pkg",
 		"/files/gone.exe":  "answered 404",
 		"/files/tool.msi":  "not signed by its vendor",
 	} {

@@ -1182,7 +1182,66 @@ Rules:
   name; at most 4 GB; written straight into the folder while the SHA-256 is counted,
   under a random name (`<32 hex>.<kind>`), never under the uploaded name. An `.exe`
   needs its silent options; an `.msi` always gets `/qn /norestart`; a `.pkg` takes none.
-- The server reads who signed the file (our own small readers for the three formats)
+- `.msix` (Windows, added 2026-12-10; code in `custom_app_msix.go`). Told by what is in
+  the file, never by its name: a ZIP with `AppxManifest.xml` and `AppxSignature.p7x` at
+  its root (`customAppKindOfFile`; a ZIP whose list of files claims more than 200 000
+  entries or 16 MB is not opened). Name, version and the package's own name come from
+  the manifest; the signer from the signature file (`PKCX` + PKCS #7). Columns added to
+  an existing `custom_apps` through `customAppAddedColumns`: `package_name`,
+  `package_version` (the package's own, never what IT typed as the version to show),
+  `remove_old`.
+  - It takes NO install options (refused when saved and again when the script is made).
+  - Installed for every user: `Add-AppxProvisionedPackage -Online -PackagePath <file>
+    -SkipLicense`, never msiexec. Same checks first as for the other kinds (SHA-256 +
+    thumbprint for Fleet's file; `Valid` + signer for a link).
+  - Skipped when the same or a newer version is there for every user: before anything
+    is downloaded, against `package_version`; and again against the version read from
+    the downloaded file. "There for every user" = `Get-AppxProvisionedPackage -Online`
+    lists a package of that name. The device answers `already: present`; the app counts
+    as installed and the run says "Nothing to do: ...".
+  - Tick box "Remove the older version too" (`remove_old`, only kept for an .msix):
+    AFTER the new version is in, older versions of that same package are taken off for
+    every user (`Remove-AppxProvisionedPackage`, `Remove-AppxPackage -AllUsers`). The
+    device answers `old_version: removed|not_removed`; a failed removal never fails the
+    install. People lose the old version's settings (the tick box says so).
+  - In tests every package command is a stand-in (`-PackageProvider`), and the real
+    install and removal functions refuse under `FLEET_CUSTOM_TEST_RUN`. Keep it so.
+- Versions, warnings and updates (added 2026-12-17; code in `custom_app_versions.go`;
+  screens ONLY in the console app, `/home/indie/fleet-console`, none in Fleet's own
+  frontend). No reporting of our own: the version a device has is read from Fleet's
+  software inventory (`host_software` → `software.title_id`).
+  - Which inventory entry: `custom_apps.software_title_id`. Matched by name when the app
+    is saved and every 10 minutes while there is none (`customAppMatchTitle`: Mac bundle
+    ID, then the installer's own name, then the app's name, in source `programs` /
+    `apps`; then "name + space + anything" if exactly one entry starts so). IT's choice
+    (`software_title_id` in `PATCH /custom/apps/{id}`; 0 = automatic again) sets
+    `software_title_manual` and is never changed back by the name.
+  - Current version (`fillVersion`), never guessed from what devices have: an app with a
+    link = what the link gave at the last check (`link_version`); "Not verified" while
+    the last check failed (`link_check_problem`) or none was done. A file-only app = the
+    file's own version (`file_version`), else what IT typed. What IT types as the
+    version of an app with a link is only a label.
+  - Link re-check: every 24 hours per app (`customAppLinkRecheckEvery`), one at a time,
+    in the background of the minute's pass; also `POST /custom/apps/{id}/check_link`.
+    Sends the stored `ETag` / `Last-Modified`; a 304 downloads nothing. A changed signer
+    or kind is NOT taken over: the app becomes "Not verified" and IT gets "App link
+    changed" (`app_link_changed`, closes itself when the link is right again).
+  - Comparing: the first three numbers only (`customVersionParts`); what cannot be
+    compared is never "behind".
+  - Behind is a warning: counts on `GET /custom/apps` (`versions`, `devices_installed`,
+    `devices_behind`), `GET /custom/apps/{id}/devices`, `GET /custom/hosts/{id}/apps`.
+    Table `custom_app_behind (app_id, host_id, since, notified_at)`, kept every 10
+    minutes. Notification `app_devices_behind`: one open entry per app once a device is
+    behind for 14 days (`customAppBehindGrace`); marked as done by IT it only comes back
+    when another device crosses the 14 days; closes itself when nobody is late.
+  - "Fleet updates it" (`fleet_updates`, off by default): every 10 minutes each behind
+    device that is offered the app gets the ordinary install (source `update`, shown
+    under Automatic runs), one try per device and version
+    (`custom_app_installs.target_version`; an update that got no answer or was called
+    off is tried again). Never on a device with a live lock or an open erase, nor one
+    whose agent cannot run scripts; at most 20 per app and pass. The Update button is
+    the ordinary `POST /custom/apps/{id}/install`.
+- The server reads who signed the file (our own small readers for the four formats)
   and keeps the name and the certificate's thumbprint. A file with no readable signature
   is refused unless "Allow a file without a vendor signature" is ticked.
 - Whether the signature is VALID is decided on the device, by the system: Windows
@@ -1195,7 +1254,7 @@ Rules:
   what it gives must be signed by its vendor. An unsigned installer can only be a file.
   - When a link is saved (new or changed) the SERVER downloads it once, with Fleet's own
     HTTP client (it refuses addresses inside the server's network; every redirect must
-    be https), to see that it gives an `.msi`, `.exe` or `.pkg`, read the signer, and
+    be https), to see that it gives an `.msi`, `.exe`, `.msix` or `.pkg`, read the signer, and
     (for a new app) name, version and size. Nothing of it is kept. One check at a time;
     the server needs a way out to the internet. Saving other settings with the same
     link checks nothing.
@@ -1296,6 +1355,25 @@ Known limits:
   again; a link that needs a browser (a download page, a cookie, a button) is refused;
   the device's download of a link has only been tried on its own on the admin PC, never
   as part of a real install.
+- Versions, knowingly: whether `.msix` apps are in Fleet's Windows inventory is NOT
+  known (check on a real PC; if not, the install script has to report the version); an
+  automatic match only looks at `programs` (Windows) and `apps` (Mac), anything else is
+  picked by hand; a device that reports two versions of one entry counts with the higher;
+  after an update the device still shows as behind until its next software report (about
+  an hour), and is not updated twice meanwhile; an `.msi` / `.exe` that does not upgrade
+  in place must not have "Fleet updates it"; the daily re-check needs internet from the
+  Fleet server and a vendor that answers `ETag` or `Last-Modified` (else the file is
+  downloaded once a day); a link's label follows the link at each check; the device's
+  own page (`/device/<token>/apps`, in Fleet's frontend) shows none of this.
+- `.msix`, knowingly: never run on a real device (`Add-AppxProvisionedPackage` and the
+  removals are untested for real); only a PROVISIONED package of the same name counts as
+  "already there": the classic Slack (machine-wide `.msi` / `.exe`), or an .msix a person
+  installed only for themselves, is neither seen by the skip nor removed by the tick box;
+  people who are signed in get the app at their next sign-in, while Fleet already says
+  "Installed"; a package that needs other packages (frameworks such as VCLibs) fails,
+  no `-DependencyPackagePath` is passed; `.msixbundle` is refused (its manifest is not
+  at the root); a device that has the version the link gave when it was saved is not
+  moved to the vendor's newer one (the catalog installs, it does not update).
 - No command-palette entry (as for our other pages).
 - Left from the reviews, knowingly: a device's user can queue installs of every app
   offered to it, and a lock or erase asked for afterwards waits behind them (each at

@@ -65,6 +65,14 @@ func customReadAppSigner(path, kind string) (*customAppSigner, error) {
 		if cert, err = customPKCS7Signer(der); err != nil {
 			return nil, err
 		}
+	case customAppKindMSIX:
+		der, err := customReadMSIXSignature(path)
+		if err != nil {
+			return nil, err
+		}
+		if cert, err = customPKCS7Signer(der); err != nil {
+			return nil, err
+		}
 	case customAppKindPKG:
 		if cert, err = customReadPKGCertificate(f); err != nil {
 			return nil, err

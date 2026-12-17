@@ -24,5 +24,5 @@ export const formatSize = (bytes: number) => {
 /** The kind of installer a file name says it is, or "". */
 export const kindOfFile = (name: string) => {
   const ext = name.toLowerCase().split(".").pop() ?? "";
-  return ["msi", "exe", "pkg"].includes(ext) ? ext : "";
+  return ["msi", "exe", "msix", "pkg"].includes(ext) ? ext : "";
 };
