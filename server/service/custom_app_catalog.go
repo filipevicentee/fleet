@@ -435,6 +435,7 @@ func attachCustomUploadRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	ue.POST("/api/_version_/fleet/custom/apps/link", customAddLinkAppEndpoint, customAddLinkAppRequest{})
 	ue.PATCH("/api/_version_/fleet/custom/apps/{id:[0-9]+}", customEditAppEndpoint, customEditAppRequest{})
 	ue.POST("/api/_version_/fleet/custom/apps/{id:[0-9]+}/check_link", customAppCheckLinkNowEndpoint, customAppRequest{})
+	ue.POST("/api/_version_/fleet/custom/agent_protection/installer", customAgentUploadInstallerEndpoint, customAgentInstallerUpload{})
 }
 
 type customAppGroup struct {

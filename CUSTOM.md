@@ -16,6 +16,7 @@ backend feature adds a line there, not another hook in Fleet's files.
 | `server/service/handler.go` | `attachCustomRoutes(ue) // CUSTOM: core` | Register every custom endpoint (after `ue.HandlerRegistry = registry`) |
 | `server/service/orbit.go` (`SaveHostScriptResult`) | `customOnScriptResult(ctx, hsr) // CUSTOM: core` (right after the error check of `svc.ds.SetHostScriptExecutionResult`) | Tells our code that a device reported a script's result. Hands over and returns at once (the work runs in the background and can never fail the device's request). Without it no recovery key is stored and automatic runs are only followed up by the once-a-minute catch-up |
 | `server/service/orbit.go` (`GetHostScript`) | `script, err = customOnScriptFetch(ctx, host.ID, script, err) // CUSTOM: core` (between `script, err := svc.ds.GetHostScriptExecutionResult(ctx, execID)` and its error check) | A device is about to be handed a script. Fleet keeps no record of that; for an erase we need it: the fetch is recorded (from then on the erase cannot be withdrawn) and a withdrawn erase is not handed over (Fleet's own "not found" answer). Every other script passes through unchanged, without a database call. Without it Fleet cannot tell whether a device already has an erase, so "withdrawn" would prove nothing: see "erase" |
+| `server/service/handler.go` | `attachCustomPublicRoutes(ne) // CUSTOM: core` (right after `ne := newNoAuthEndpointer(svc, opts, r, apiVersions...)`) | Endpoints reached with no login at all. Today one: the download address Windows' MDM client is given for the agent installer (see "agentprotection"). Without it that download answers 404 and a removed agent is never put back |
 | `frontend/index.scss` | `@import "custom/**/*.scss"; // CUSTOM: core …` (must stay the LAST line) | Load every `frontend/custom/**/_styles.scss`, after Fleet's styles so ours can override |
 
 ## Feature: hostnames (custom host display names)
@@ -1383,6 +1384,124 @@ Known limits:
   still send a file before being refused (it is deleted); the Mac check goes by
   `pkgutil`'s exit code (verify on a Mac); the web address of a request may use
   look-alike letters (it is text to copy, never a link).
+
+## Feature: agentprotection (Windows: a removed agent is put back)
+
+Built 2026-12-18. Windows only; Mac is left out for now. Off until an admin turns it on
+(console: Settings → Agent protection). Screens are in the console only.
+
+### What it does
+
+The agent and Windows' own MDM client are two separate lines to a device. A device that
+still checks in over MDM while its agent is silent has had its agent stopped or
+uninstalled. Then:
+
+1. First MDM check-in with an agent not seen for 10 minutes: the device is a suspect
+   ("Agent silent"). If Fleet had relaxed its MDM check-ins to one every 8 hours (it does
+   that for every device whose agent can wake MDM), they are set back to once a minute.
+2. Still no agent 15 minutes later: Fleet queues Windows' own "download this .msi and
+   install it" MDM command (`EnterpriseDesktopAppManagement`, the same settings Fleet's
+   core uses for its stock agent) pointing at OUR installer on this server, and raises
+   "Agent removed".
+3. Sent again every 30 minutes, 3 times in all. Then "Agent not put back", and the
+   check-ins are relaxed again.
+4. When the agent reports again: both entries close, a record "Agent is back" is added,
+   and the check-ins are relaxed again.
+
+Also:
+
+- A built-in configuration profile, "Keep MDM connected (agent protection)"
+  (`Experience/AllowManualMDMUnenrollment` = 0), exists while protection is on and Windows
+  MDM is on. Fleet delivers it like any uploaded profile (it shows under Fleet's OS
+  settings). Our pass every minute puts it back when it is changed or deleted, and removes
+  it when protection is turned off. It is the only profile this fork manages.
+- "Device silent": a Windows device not heard from for 14 days, neither by its agent nor
+  over MDM (only while protection is on). Closes by itself when it is heard from.
+- Per-device pause (device page, admins and maintainers), for IT's own work: nothing is
+  watched or sent, and open agent entries for that device are closed in that person's name.
+- A new built-in policy set, "Windows MDM" → "MDM is on (Windows)" (registry: an enrolment
+  whose provider is Fleet), on failure: notify. Off until switched on, like every set.
+
+Nothing is done for a device that is locked (it does not start Windows) or has an erase
+open, nor for one deleted from Fleet.
+
+### The installer
+
+- Uploaded by a global admin on the settings page. Must be an agent installer built with
+  `fleetctl package --type=msi` (told by its upgrade code); its product code, version and
+  SHA-256 are read at upload. Kept in the App catalog's folder (`CUSTOM_APP_CATALOG_DIR`)
+  as `agent-<32 hex>.msi`, one at a time; a replaced file is deleted after an hour.
+- It contains the enroll secret, so it is never at a guessable address. Each command gets
+  its own address: `/api/latest/fleet/custom/agent_installer/<64 hex>/fleet-agent.msi`,
+  256 random bits, stored only as a SHA-256, valid 1 hour and 15 minutes from its first
+  use, bound to the file that was current then, and ended when the agent is back, the
+  device is paused, protection is turned off or the installer is removed. Why this
+  short: Fleet's own MDM command list shows a command's text to read-only users
+  (observers) too, so they can see the address while it is live (security review,
+  2026-12-18; accepted with these limits). GET and HEAD, byte ranges answered (Windows downloads in pieces). No
+  login: Windows' MDM client has none to give.
+- The device that installs it enrolls with the secret inside. It stays the same host
+  record (same hardware), and a device already in a group stays in it.
+
+### Rules
+
+- Only global admins switch protection and change the installer. Everyone who can see
+  devices can read the state.
+- Fleet's own note of a device's check-in schedule (`poll_schedule_relaxed`) is never
+  written by us; we queue the same command Fleet does (`buildPollScheduleCommand`).
+- The session hook must never fail an MDM check-in: errors are logged, panics caught.
+
+### Known limits
+
+- A maintainer's upload is written to a temporary file before the admin check refuses it
+  (Fleet's pre-check of uploads lets maintainers through, as for App catalog files).
+- A profile named "Keep MDM connected (agent protection)" that someone else made is
+  never touched; ours is then not created and the log says so each minute.
+- Someone with administrator rights who removes BOTH the agent and the MDM connection
+  (by force; the profile only takes the button away) is not stopped. Only "MDM is on"
+  cannot fail then either (no agent to ask): "Device silent" after 14 days is the signal.
+- Speed: a settled device checks in over MDM every 8 hours, so the first sign can take
+  that long, plus 15 minutes. A device restart also makes an MDM check-in.
+- A device that is on but cannot run its agent for another reason (broken install,
+  security software) is treated the same: it gets the installer. That is intended.
+- NOT verified on a device (2026-12-18): that Windows installs the same .msi product
+  again after an uninstall through this command; that the profile hides "Disconnect";
+  the download by Windows' own client (BITS) from our address; how long an uninstalled
+  agent's leftovers (`C:\Program Files\Orbit`) matter to the new install.
+
+### Files
+
+- `server/service/custom_agent_protection.go` — everything (tables, installer, download
+  address, the MDM command, the session hook's logic, the minute's pass, the profile,
+  endpoints); `custom_agent_protection_mysql_test.go`.
+- Registered from `custom.go` (tables, the pass, routes) and `custom_app_catalog.go`
+  (the upload route, with the other uploads). Notification kinds in
+  `custom_notifications.go`; the policy set in `custom_builtin_policies.go`.
+- Console: `src/pages/settings/AgentProtectionSettings.tsx`,
+  `src/pages/device/AgentProtectionCard.tsx`, names in `src/pages/alerts/notificationTypes.ts`.
+
+### Hooks
+
+| File | Hook | Purpose |
+|------|------|---------|
+| `server/service/microsoft_mdm.go` (`processNewSessionAlert`) | `customOnWindowsMDMSession(ctx, enrolledDevice) // CUSTOM: agentprotection` (first line of the function) | A Windows device starts an MDM check-in. Fleet keeps no record of that; it is our only sign that a device is alive while its agent is silent. Without it nothing is ever detected or sent |
+| `server/service/handler.go` | `attachCustomPublicRoutes(ne) // CUSTOM: core` | Listed under Core: the installer's download address |
+
+### Tables
+
+`custom_agent_protection_hosts` (per device: pause, last MDM check-in, where it is in the
+steps above), `custom_agent_installer` (one row: the file), `custom_agent_installer_tokens`
+(download addresses, hashed). Setting `agent_protection` in `custom_settings`.
+
+### Endpoints
+
+- `GET /custom/agent_protection` — state, installer, counts. `PUT` `{enabled}` — admin.
+- `POST /custom/agent_protection/installer` (multipart `file`), `DELETE` — admin.
+- `GET /custom/hosts/{id}/agent_protection`; `PUT` `{paused}` — admins and maintainers.
+- `GET|HEAD /custom/agent_installer/{token}/fleet-agent.msi` — no login (above).
+
+Notification kinds: `agent_removed`, `agent_not_back`, `device_silent` (need attention),
+`agent_back` (a record).
 
 ## Feature: trayapp (our own tray app in the agent)
 

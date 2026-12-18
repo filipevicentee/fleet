@@ -1683,6 +1683,7 @@ func (svc *Service) buildFleetdInstallCommand(ctx context.Context, enrolledDevic
 // New session Alert Handler
 // This handler will return an protocol command to install an MSI on a new session from unenrolled device
 func (svc *Service) processNewSessionAlert(ctx context.Context, messageID string, enrolledDevice *fleet.MDMWindowsEnrolledDevice, cmd mdm_types.ProtoCmdOperation) error {
+	customOnWindowsMDMSession(ctx, enrolledDevice) // CUSTOM: agentprotection
 	// A host_uuid with no host means the host was deleted, so these go to the push instead.
 	if svc.config.MDM.WindowsOneTimeEnrollSecrets && enrolledDevice.HostUUID != "" && enrolledDevice.LinkedHostID == nil {
 		svc.pushEnrollSecretToOrphanedEnrollment(ctx, enrolledDevice)

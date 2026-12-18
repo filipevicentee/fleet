@@ -75,6 +75,14 @@ const (
 	// behind an app's download link is now signed by someone else, or of another kind.
 	customNotifyAppBehind      = "app_devices_behind"
 	customNotifyAppLinkChanged = "app_link_changed"
+	// Agent protection (custom_agent_protection.go). Needing attention: a Windows device
+	// checks in over MDM without its agent, the agent did not come back after its
+	// installer was sent, nothing was heard from a device for two weeks. A record: the
+	// agent reports again.
+	customNotifyAgentRemoved = "agent_removed"
+	customNotifyAgentNotBack = "agent_not_back"
+	customNotifyAgentBack    = "agent_back"
+	customNotifyDeviceSilent = "device_silent"
 
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
@@ -145,7 +153,8 @@ func customNotificationNeedsAttention(kind string) bool {
 	case customNotifyPolicyFailed, customNotifyFixDidNotHelp, customNotifyScriptFailed, customNotifyNoAnswer,
 		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 		customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
-		customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged:
+		customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
+		customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyDeviceSilent:
 		return true
 	}
 	return false
@@ -350,6 +359,7 @@ var customNotificationTypes = []string{
 	customNotifyLockRequested, customNotifyLockDone, customNotifyLockLifted, customNotifyLockFailed,
 	customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
 	customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
+	customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyAgentBack, customNotifyDeviceSilent,
 }
 
 // customNotificationColumns are columns added after the table first went out.
@@ -363,6 +373,7 @@ var customAttentionTypes = []string{
 	customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 	customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
 	customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
+	customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyDeviceSilent,
 }
 
 func customListNotificationsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {

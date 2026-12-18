@@ -50,6 +50,7 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomLockRoutes(ue)
 	attachCustomBuiltinPolicyRoutes(ue)
 	attachCustomAppCatalogRoutes(ue)
+	attachCustomAgentProtectionRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customBuiltinPolicyTables...)
 	stmts = append(stmts, customAppCatalogTables...)
 	stmts = append(stmts, customAppVersionTables...)
+	stmts = append(stmts, customAgentProtectionTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
@@ -228,6 +230,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("built-in policies as written", customBuiltinPoliciesSweep)
 	step("app installs nobody answered", customAppInstallsSweep)
 	step("app versions", customAppVersionsSweep)
+	step("agent protection", customAgentProtectionSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}

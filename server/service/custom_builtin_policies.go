@@ -95,6 +95,26 @@ var customBuiltinSets = []customBuiltinSet{{
 			WaitMinutes: 60, WhenExhausted: customExhaustedNotify,
 		},
 	}},
+}, {
+	Key:  "windows-mdm",
+	Name: "Windows MDM",
+	Description: "Windows devices: the device is connected to this Fleet server's MDM. " +
+		"Agent protection needs that connection to put a removed agent back.",
+	Policies: []customBuiltinPolicy{{
+		Key:      "windows-mdm-on",
+		Name:     "MDM is on (Windows)",
+		Platform: "windows",
+		// Windows keeps one registry key per MDM enrolment; ours has Fleet as its provider.
+		Query: `SELECT 1 FROM registry ` +
+			`WHERE path LIKE 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Enrollments\%\ProviderID' AND data = 'Fleet' LIMIT 1;`,
+		Description: "The device is connected to Fleet's MDM. Fails when someone disconnected it, " +
+			"and on a device still managed by another MDM.",
+		Resolution: "IT: the agent connects the device again by itself within the hour. If it stays off, " +
+			"check Settings > Accounts > Access work or school on the device.",
+		OnFailure: &customPolicyAutomation{
+			Action: customActionNotify, Attempts: 1, WaitMinutes: 60, WhenExhausted: customExhaustedNotify,
+		},
+	}},
 }}
 
 var customBuiltinPolicyTables = []string{`

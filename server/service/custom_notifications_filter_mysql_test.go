@@ -4,6 +4,7 @@ package service
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,7 +35,8 @@ func TestCustomNotificationTypesComplete(t *testing.T) {
 	page, err := os.ReadFile("../../frontend/custom/Notifications/NotificationsPage.tsx")
 	require.NoError(t, err)
 	for _, typ := range customNotificationTypes {
-		if typ == customNotifyAppBehind || typ == customNotifyAppLinkChanged {
+		if slices.Contains([]string{customNotifyAppBehind, customNotifyAppLinkChanged, customNotifyAgentRemoved,
+			customNotifyAgentNotBack, customNotifyAgentBack, customNotifyDeviceSilent}, typ) {
 			continue // newer kinds have their screens in the console only
 		}
 		assert.Regexp(t, `(?m)^  `+typ+`: "`, string(page), "no name for %s in TYPE_LABELS", typ)
