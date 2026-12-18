@@ -1,0 +1,25 @@
+{
+  "specs": [
+    {
+      "name": "Password rules are set (Windows)",
+      "platform": "windows",
+      "description": "Windows asks for a password of at least 9 characters that meets its complexity rule whenever a local account's password is set or changed.",
+      "resolution": "On the device, as an administrator: 'net accounts /minpwlen:9' and Local Security Policy > Account Policies > Password Policy > 'Password must meet complexity requirements' = Enabled (or run custom/policies/set-password-rules.ps1 from the repo as a script).",
+      "query": "SELECT 1 FROM security_profile_info WHERE minimum_password_length >= 9 AND password_complexity = 1;"
+    },
+    {
+      "name": "Location is on (Windows)",
+      "platform": "windows",
+      "description": "Windows' location services are switched on for the whole device.",
+      "resolution": "Settings > Privacy & security > Location > Location services = On (needs an administrator), or run the saved script location-on.ps1.",
+      "query": "SELECT 1 FROM registry WHERE path = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location\\Value' AND data = 'Allow' AND NOT EXISTS (SELECT 1 FROM registry WHERE path = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors\\DisableLocation' AND data = '1');"
+    },
+    {
+      "name": "Power mode is Best performance (Windows)",
+      "platform": "windows",
+      "description": "Windows' power mode is \"Best performance\", plugged in and on battery.",
+      "resolution": "Settings > System > Power & battery > Power mode = Best performance (both plugged in and on battery), or run the saved script best-performance.ps1.",
+      "query": "SELECT 1 WHERE EXISTS (SELECT 1 FROM registry WHERE path = 'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\ActiveOverlayAcPowerScheme' AND LOWER(data) = 'ded574b5-45a0-4f42-8737-46345c09c238') AND EXISTS (SELECT 1 FROM registry WHERE path = 'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\ActiveOverlayDcPowerScheme' AND LOWER(data) = 'ded574b5-45a0-4f42-8737-46345c09c238');"
+    }
+  ]
+}

@@ -1289,7 +1289,8 @@ Rules:
   (`customAppInstallReasons`). Exit codes 3010 and 1641 count as installed.
 - "Installed" on the device's page: Fleet's software inventory has the app (by the name
   or bundle ID the file gives), or our last install of it on that device succeeded.
-  After an install the device is asked to refetch. No version comparison, no updates.
+  After an install the device is asked to refetch. This "Installed" does not compare
+  versions; that is done separately (see "Versions, warnings and updates").
 - One install of an app per device at a time; at most 10 waiting per device. An install
   asked at the device that gets no answer in 1 hour is "failed" (and its script is
   canceled); one asked by IT waits 7 days. A late answer from the device still counts.
@@ -1345,9 +1346,10 @@ Known limits:
   `script_execution_timeout`, 5 minutes by default): a large installer needs it raised.
 - An app installed per user (not for the whole machine) installs for SYSTEM, not for
   the person: use the vendor's machine-wide installer.
-- No uninstall, no updates, no version check: files are replaced by hand (the page
-  suggests every 3 months). The version shown for an app with a link is what the link
-  gave when it was checked (or what IT typed), not what it gives today.
+- No uninstall. Versions are checked and apps can be updated since 2026-12-17 (see
+  "Versions, warnings and updates", with its own limits). A fallback file is still
+  replaced by hand (the page suggests every 3 months). The version shown for an app
+  with a link is what the link gave at its last check (daily), or what IT typed.
 - Links, knowingly: the server only reads who signed what a link gives, it does not
   judge the signature (the device does), so a link to a file with a made-up signature is
   saved and then fails on devices; a vendor whose certificate subject changes (new
