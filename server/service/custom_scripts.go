@@ -666,6 +666,8 @@ func attachCustomScriptRunRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 type customListScriptRunsRequest struct {
 	// PolicyID narrows the list to the runs a failing policy started (the policy's page).
 	PolicyID uint `query:"policy_id,optional"`
+	// BeforeID reads on from an earlier answer: only runs older than this one.
+	BeforeID uint `query:"before_id,optional"`
 }
 
 type customListScriptRunsResponse struct {
@@ -680,9 +682,12 @@ func customListScriptRunsEndpoint(ctx context.Context, request interface{}, _ fl
 	if err := customCoreAuthorize(ctx, &fleet.Host{}, fleet.ActionList); err != nil {
 		return customListScriptRunsResponse{Err: err}, nil
 	}
-	where, args := "", []any{}
+	where, args := ` WHERE 1 = 1`, []any{}
 	if req.PolicyID != 0 {
-		where, args = ` WHERE policy_id = ?`, append(args, req.PolicyID)
+		where, args = where+` AND policy_id = ?`, append(args, req.PolicyID)
+	}
+	if req.BeforeID != 0 {
+		where, args = where+` AND id < ?`, append(args, req.BeforeID)
 	}
 	runs := []customScriptRun{}
 	err := sqlx.SelectContext(ctx, customCore.db, &runs,

@@ -199,7 +199,7 @@ it when nobody clicked (`customOverlayScriptRuns`, chained into the existing act
 overlay; stored activities are not changed).
 
 - Table: `custom_script_runs (id, host_id, host_name, script, script_name, source, policy_id, policy_name, user_email, execution_id, queued_at, finished_at, exit_code, summary, nonce, handled_at)`. `script` is `builtin:<name>` or `saved:<id of a saved script>`; `source` is `policy`, `system` or `user`; `summary` is one line of the output (the `ERROR:` line of a failed run).
-- Endpoint: `GET /api/latest/fleet/custom/script_runs` → the newest 500 runs (whoever may list hosts); `?policy_id=N` narrows it to the runs that policy started (a policy's own page)
+- Endpoint: `GET /api/latest/fleet/custom/script_runs` → the newest 500 runs (whoever may list hosts); `?policy_id=N` narrows it to the runs that policy started (a policy's own page); `?before_id=N` reads on with the runs older than that one (the console's export)
 
 ## Feature: automation (what happens when a device fails a policy)
 
@@ -292,7 +292,7 @@ Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, po
 
 Custom API endpoints:
 
-- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all[&type=<kind>]` → the newest 500, and `open_count` (whoever may list hosts). `type` narrows to one kind (the second dropdown on the page, "All types" + every kind); it must be one of `customNotificationTypes` (422 otherwise) and is part of the query, so the 500 are of that kind and older entries are found. A NEW KIND goes in three places: the constants, `customNotificationTypes` (a test compares the two) and `TYPE_LABELS` in `NotificationsPage.tsx` (the same test checks it; the dropdown is built from it). No search box and no separate tab, on the user's decision
+- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all[&type=<kind>][&before_id=<id>]` → the newest 500 (with `before_id` the newest 500 older than that entry: the console's export reads on with it), and `open_count` (whoever may list hosts). `info` is every kind that does not need attention. `type` narrows to one kind (the second dropdown on the page, "All types" + every kind); it must be one of `customNotificationTypes` (422 otherwise) and is part of the query, so the 500 are of that kind and older entries are found. A NEW KIND goes in three places: the constants, `customNotificationTypes` (a test compares the two) and `TYPE_LABELS` in `NotificationsPage.tsx` (the same test checks it; the dropdown is built from it). No search box and no separate tab, on the user's decision
 - `GET /api/latest/fleet/custom/notifications/count` → `{open}` for the top menu
 - `POST /api/latest/fleet/custom/notifications/{id}/done` (policy write access: admin, maintainer)
 

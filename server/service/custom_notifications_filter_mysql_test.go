@@ -106,3 +106,67 @@ SELECT ?, 0, CONCAT('pc-', a.n * 100 + b.n * 10 + c.n) FROM
 		require.ErrorAs(t, list("all", bad).Err, &invalid, "%q", bad)
 	}
 }
+
+// An export reads the whole list, 500 at a time.
+func TestCustomListsReadOnMySQL(t *testing.T) {
+	c := newCustomCoreTest(t)
+	observer := c.as(test.UserObserver)
+	numbers := `(SELECT 0 n UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9)`
+	many := ` FROM ` + numbers + ` a, ` + numbers + ` b, ` + numbers + ` c, (SELECT 0 n UNION SELECT 1) d` // 2000 rows
+	c.exec(`INSERT INTO custom_notifications (type, host_id, host_name) SELECT IF(c.n = 0, ?, ?), 0, 'pc'`+many, customNotifyAgentBack, customNotifyNewDevice)
+	c.exec(`INSERT INTO custom_script_runs (host_id, host_name, script, script_name, source, policy_id, execution_id)
+SELECT 0, 'pc', 'x', 'x', IF(c.n = 0, 'policy', 'user'), IF(c.n = 0, 7, NULL), CONCAT_WS('-', a.n, b.n, c.n, d.n)` + many)
+
+	// readAll reads on until an answer is empty, and checks that every answer goes on where the last one ended.
+	readAll := func(read func(before uint) []uint) (total, answers int) {
+		var before uint
+		for {
+			ids := read(before)
+			if len(ids) == 0 {
+				return total, answers
+			}
+			for _, id := range ids {
+				require.True(t, before == 0 || id < before, "newest first, nothing twice")
+				before = id
+			}
+			total, answers = total+len(ids), answers+1
+		}
+	}
+	notifications := func(show, typ string) (int, int) {
+		return readAll(func(before uint) []uint {
+			resp, err := customListNotificationsEndpoint(observer, &customListNotificationsRequest{Show: show, Type: typ, BeforeID: before}, nil)
+			require.NoError(t, err)
+			require.NoError(t, resp.Error())
+			var ids []uint
+			for _, n := range resp.(customListNotificationsResponse).Notifications {
+				ids = append(ids, uint(n.ID)) //nolint:gosec // dismiss G115
+			}
+			return ids
+		})
+	}
+	runs := func(policyID uint) (int, int) {
+		return readAll(func(before uint) []uint {
+			resp, err := customListScriptRunsEndpoint(observer, &customListScriptRunsRequest{PolicyID: policyID, BeforeID: before}, nil)
+			require.NoError(t, err)
+			require.NoError(t, resp.Error())
+			var ids []uint
+			for _, r := range resp.(customListScriptRunsResponse).Runs {
+				ids = append(ids, uint(r.ID)) //nolint:gosec // dismiss G115
+			}
+			return ids
+		})
+	}
+	check := func(wantTotal, wantAnswers int) func(total, answers int) {
+		return func(total, answers int) {
+			t.Helper()
+			assert.Equal(t, wantTotal, total)
+			assert.Equal(t, wantAnswers, answers)
+		}
+	}
+	check(2000, 4)(notifications("all", ""))
+	check(2000, 4)(notifications("info", "")) // "Agent is back" is a record too
+	check(200, 1)(notifications("info", customNotifyAgentBack))
+	check(0, 0)(notifications("attention", ""))
+	check(2000, 4)(runs(0))
+	check(200, 1)(runs(7))
+}

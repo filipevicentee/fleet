@@ -314,6 +314,8 @@ type customListNotificationsRequest struct {
 	Show string `query:"show,optional"`
 	// Type narrows the list to one kind of entry (one of customNotificationTypes); empty is every kind.
 	Type string `query:"type,optional"`
+	// BeforeID reads on from an earlier answer: only entries older than this one.
+	BeforeID uint `query:"before_id,optional"`
 }
 
 type customListNotificationsResponse struct {
@@ -387,10 +389,8 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 	case "", "attention":
 		where = `open_key IS NOT NULL`
 	case "info":
-		where = `type IN ('` + customNotifyKeyShown + `', '` + customNotifyNewDevice + `', '` + customNotifyPasswordChanged +
-			`', '` + customNotifyPasswordShown + `', '` + customNotifyEraseRequested + `', '` + customNotifyEraseStarted +
-			`', '` + customNotifyEraseUnconfirmed + `', '` + customNotifyEraseDismissed + `', '` + customNotifyLockRequested +
-			`', '` + customNotifyLockDone + `', '` + customNotifyLockLifted + `')`
+		// Every kind that is only a record.
+		where = `type NOT IN ('` + strings.Join(customAttentionTypes, `', '`) + `')`
 	case "closed":
 		where = `closed_at IS NOT NULL`
 	case "all":
@@ -407,6 +407,10 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 		// are found however much else has happened since.
 		where += ` AND type = ?`
 		args = append(args, req.Type)
+	}
+	if req.BeforeID != 0 {
+		where += ` AND id < ?`
+		args = append(args, req.BeforeID)
 	}
 	args = append(args, customNotificationsListMax)
 	list := []customNotification{}
