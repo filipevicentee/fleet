@@ -57,6 +57,8 @@ const (
 	customAppInstallByAdmin  = "admin"
 	// Fleet itself, for an app whose "Fleet updates it" is on.
 	customAppInstallByUpdate = "update"
+	// Fleet itself, for a required app that the device does not have.
+	customAppInstallByRequired = "required"
 
 	// customRunByDevice marks a script run that the device's own user started.
 	customRunByDevice = "device"
@@ -131,9 +133,11 @@ type customAppInstall struct {
 	RunID       *uint64    `db:"run_id"`
 	CreatedAt   time.Time  `db:"created_at"`
 	FinishedAt  *time.Time `db:"finished_at"`
+	// TargetVersion is the app's current version when the install was asked for.
+	TargetVersion string `db:"target_version"`
 }
 
-const customAppInstallColumns = `id, app_id, app_name, app_version, sha256, host_id, status, reason, source, requested_by, run_id, created_at, finished_at`
+const customAppInstallColumns = `id, app_id, app_name, app_version, sha256, host_id, status, reason, source, requested_by, run_id, created_at, finished_at, target_version`
 
 func customAppInstallOpenKey(hostID, appID uint) string {
 	return fmt.Sprintf("appinstall:%d:%d", hostID, appID)
@@ -326,7 +330,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	switch source {
 	case customAppInstallByDevice:
 		runSource = customRunByDevice
-	case customAppInstallByUpdate:
+	case customAppInstallByUpdate, customAppInstallByRequired:
 		runSource = customRunBySystem
 	}
 	run, err := customQueueScript(ctx, customScriptJob{
@@ -501,13 +505,16 @@ func customAppInstallsOnScriptResult(ctx context.Context, run *customScriptRun, 
 
 // customAppInstallFinish closes an install and tells IT if it failed. An answer from the
 // device also settles an install the server had given up waiting for, or one that was
-// canceled in Fleet after the device had fetched it.
+// canceled in Fleet after the device had fetched it. Only an install of Fleet's own that
+// was called off stays that when it fails: it was refused the file, and nobody waits for it.
 func customAppInstallFinish(ctx context.Context, install *customAppInstall, status, reason string, installerExit *int64) error {
 	fromDevice := reason != customAppReasonNoAnswer && reason != customAppReasonCanceled && reason != customAppReasonWithdrawn
 	res, err := customCore.db.ExecContext(ctx, `
 UPDATE custom_app_installs SET status = ?, reason = ?, finished_at = NOW(6), pending_key = NULL
-WHERE id = ? AND (status = ? OR (? AND reason IN (?, ?, ?)))`,
-		status, reason, install.ID, customAppInstallPending, fromDevice, customAppReasonNoAnswer, customAppReasonCanceled, customAppReasonWithdrawn)
+WHERE id = ? AND (status = ? OR (? AND reason IN (?, ?, ?)))
+  AND NOT (? AND reason = ? AND source IN (?, ?))`,
+		status, reason, install.ID, customAppInstallPending, fromDevice, customAppReasonNoAnswer, customAppReasonCanceled, customAppReasonWithdrawn,
+		status == customAppInstallFailed, customAppReasonWithdrawn, customAppInstallByRequired, customAppInstallByUpdate)
 	if err != nil {
 		return ctxerr.Wrap(ctx, err, "close app install")
 	}
@@ -519,13 +526,21 @@ WHERE id = ? AND (status = ? OR (? AND reason IN (?, ?, ?)))`,
 	case customAppInstallInstalled:
 		return customNotifyResolved(ctx, key)
 	case customAppInstallFailed:
+		words := customAppReasonWords(reason, installerExit)
+		if install.Source == customAppInstallByRequired {
+			tell, more, err := customAppRequiredFailed(ctx, install, reason)
+			if err != nil || !tell {
+				return err
+			}
+			words += more
+		}
 		subject := install.AppName
 		if install.AppVersion != "" && !strings.Contains(install.AppName, install.AppVersion) {
 			subject += " " + install.AppVersion
 		}
 		_, err := customNotify(ctx, customNotification{
 			Type: customNotifyAppInstallFailed, HostID: install.HostID, Actor: install.RequestedBy,
-			Subject: subject, Detail: customAppReasonWords(reason, installerExit),
+			Subject: subject, Detail: words,
 		}, key)
 		return err
 	}
@@ -535,6 +550,11 @@ WHERE id = ? AND (status = ? OR (? AND reason IN (?, ?, ?)))`,
 // customAppInstallsCallOff withdraws the app's installs that devices have not answered:
 // the file they were made for is going away.
 func customAppInstallsCallOff(ctx context.Context, appID uint) error {
+	return customAppInstallsWithdraw(ctx, `i.app_id = ?`, appID)
+}
+
+// customAppInstallsWithdraw withdraws the unanswered installs (i) that meet the condition.
+func customAppInstallsWithdraw(ctx context.Context, where string, args ...any) error {
 	var rows []struct {
 		customAppInstall
 		ExecutionID sql.NullString `db:"execution_id"`
@@ -543,9 +563,9 @@ func customAppInstallsCallOff(ctx context.Context, appID uint) error {
 SELECT i.id, i.app_id, i.app_name, i.app_version, i.sha256, i.host_id, i.status, i.reason, i.source, i.requested_by,
   i.run_id, i.created_at, i.finished_at, r.execution_id
 FROM custom_app_installs i LEFT JOIN custom_script_runs r ON r.id = i.run_id
-WHERE i.app_id = ? AND i.status = ?`, appID, customAppInstallPending)
+WHERE i.status = ? AND `+where, append([]any{customAppInstallPending}, args...)...)
 	if err != nil {
-		return ctxerr.Wrap(ctx, err, "select the app's waiting installs")
+		return ctxerr.Wrap(ctx, err, "select waiting installs to withdraw")
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -702,8 +722,32 @@ type customDeviceApp struct {
 	Size    uint64 `json:"size"`
 	// Status: available, installing, installed or failed.
 	Status string `json:"status"`
-	// Problem says why the last install failed.
-	Problem string `json:"problem,omitempty"`
+	// Problem says why the last install failed: of an app that is not there, or of an
+	// update of one that is.
+	Problem     string `json:"problem,omitempty"`
+	Description string `json:"description,omitempty"`
+	// InstalledVersion is what the device reports; empty when it does not have the app or
+	// Fleet's software list does not know it.
+	InstalledVersion string `json:"installed_version,omitempty"`
+	// CurrentVersion is what an install gives now; empty when Fleet cannot tell.
+	CurrentVersion string `json:"current_version,omitempty"`
+	// UpdateAvailable: the device has an older version than the current one. It stays set
+	// while the update is being installed.
+	UpdateAvailable bool `json:"update_available,omitempty"`
+}
+
+// customDeviceVersion says which version of the app a device that reports version have
+// has, and whether it is offered the current one. An update that went through since the
+// device last reported its software counts: have is then only what Fleet still remembers.
+func customDeviceVersion(app *customApp, have string, last *customAppInstall, reportedAt time.Time) (version string, update bool) {
+	if !customVersionBehind(have, app.CurrentVersion) {
+		return have, false
+	}
+	if last != nil && last.Status == customAppInstallInstalled && last.TargetVersion == app.CurrentVersion &&
+		last.FinishedAt != nil && last.FinishedAt.After(reportedAt) {
+		return last.TargetVersion, false
+	}
+	return have, true
 }
 
 type customDeviceAppsResponse struct {
@@ -747,7 +791,8 @@ SELECT gh.group_id FROM custom_group_hosts gh JOIN custom_groups g ON g.id = gh.
 	return groupID, nil
 }
 
-// customAppsOfferedTo returns the apps on the device's list.
+// customAppsOfferedTo returns the apps on the list people see on the device, which are
+// also the only ones they can install from there: hidden apps are not among them.
 func customAppsOfferedTo(ctx context.Context, host *fleet.Host) ([]*customApp, error) {
 	groupID, err := customHostGroupID(ctx, host.ID)
 	if err != nil {
@@ -759,7 +804,7 @@ func customAppsOfferedTo(ctx context.Context, host *fleet.Host) ([]*customApp, e
 	}
 	offered := make([]*customApp, 0, len(all))
 	for _, app := range all {
-		if app.offeredTo(host.Platform, groupID) {
+		if !app.Hidden && app.offeredTo(host.Platform, groupID) {
 			offered = append(offered, app)
 		}
 	}
@@ -811,17 +856,32 @@ WHERE hs.host_id = ?`, host.ID); err != nil {
 			bundles[strings.ToLower(s.BundleID)] = struct{}{}
 		}
 	}
+	versions, err := customAppsInstalled(ctx, apps, host.ID)
+	if err != nil {
+		return customDeviceAppsResponse{Err: err}, nil
+	}
 	for _, app := range apps {
-		d := customDeviceApp{ID: app.ID, Name: app.Name, Version: app.Version, Size: app.Size, Status: "available"}
+		d := customDeviceApp{
+			ID: app.ID, Name: app.Name, Version: app.Version, Size: app.Size, Status: "available",
+			Description: app.Description, CurrentVersion: app.CurrentVersion,
+		}
 		_, byName := names[strings.ToLower(app.Inventory)]
 		_, byBundle := bundles[strings.ToLower(app.BundleID)]
 		reported := (app.Inventory != "" && byName) || (app.BundleID != "" && byBundle)
 		install := last[app.ID]
+		// The entry of the software list the app points to can have another name.
+		if have, ok := versions[app.ID][host.ID]; ok {
+			reported = true
+			d.InstalledVersion, d.UpdateAvailable = customDeviceVersion(app, have, install, host.DetailUpdatedAt)
+		}
 		switch {
 		case install != nil && install.Status == customAppInstallPending:
 			d.Status = "installing"
 		case reported || (install != nil && install.Status == customAppInstallInstalled):
 			d.Status = "installed"
+			if d.UpdateAvailable && install != nil && install.Status == customAppInstallFailed {
+				d.Problem = customAppReasonWords(install.Reason, nil)
+			}
 		case install != nil && install.Status == customAppInstallFailed:
 			d.Status, d.Problem = "failed", customAppReasonWords(install.Reason, nil)
 		}
@@ -869,7 +929,8 @@ func customDeviceInstallAppEndpoint(ctx context.Context, request interface{}, _ 
 	}
 	var waiting int
 	if err := sqlx.GetContext(ctx, customCore.db, &waiting,
-		`SELECT COUNT(*) FROM custom_app_installs WHERE host_id = ? AND status = ?`, host.ID, customAppInstallPending); err != nil {
+		`SELECT COUNT(*) FROM custom_app_installs WHERE host_id = ? AND status = ? AND source = ?`,
+		host.ID, customAppInstallPending, customAppInstallByDevice); err != nil {
 		return customDeviceActionResponse{Err: ctxerr.Wrap(ctx, err, "count waiting installs")}, nil
 	}
 	if waiting >= customAppDevicePendingMax {

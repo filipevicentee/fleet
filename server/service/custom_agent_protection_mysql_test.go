@@ -236,6 +236,13 @@ func TestCustomAgentProtectionMySQL(t *testing.T) {
 	session := func(at time.Time) { t.Helper(); a.session(d, at) }
 	a.agentSeen(h, t0.Add(-time.Hour))
 
+	// A device whose MDM has not checked in: nothing is wrong with it, and there is no time to show.
+	resp, err := customGetHostAgentProtectionEndpoint(a.as(a.admin), &customHostAgentProtectionGetRequest{ID: h.ID}, nil)
+	require.NoError(t, err)
+	require.NoError(t, resp.Error())
+	assert.Equal(t, "ok", resp.(customHostAgentProtectionResponse).State)
+	assert.Nil(t, resp.(customHostAgentProtectionResponse).MDMSeenAt)
+
 	// Off: an MDM check-in is noted and nothing else happens.
 	session(t0)
 	assert.Equal(t, "ok", a.state(h))
@@ -302,7 +309,7 @@ func TestCustomAgentProtectionMySQL(t *testing.T) {
 	session(t0.Add(110 * time.Minute))
 	assert.Equal(t, "not_back", a.state(h))
 	require.Len(t, a.notifications(customNotifyAgentNotBack, true), 1)
-	assert.Equal(t, []string{"poll:1", "install", "install", "install", "poll:480"}, a.commands(d))
+	assert.Equal(t, []string{"poll:1", "install", "install", "install", "poll:60"}, a.commands(d))
 	session(t0.Add(10 * time.Hour))
 	assert.Len(t, a.commands(d), 5, "nothing more after giving up")
 
@@ -314,7 +321,7 @@ func TestCustomAgentProtectionMySQL(t *testing.T) {
 	assert.Empty(t, a.notifications(customNotifyAgentNotBack, true))
 	require.Len(t, a.notifications(customNotifyAgentBack, false), 1)
 	assert.Contains(t, a.notifications(customNotifyAgentBack, false)[0], "after Fleet sent its installer")
-	assert.Len(t, a.commands(d), 5, "check-ins were relaxed already when it gave up")
+	assert.Len(t, a.commands(d), 5, "its check-ins went back to hourly when it gave up")
 	assert.Zero(t, a.count(`SELECT COUNT(*) FROM custom_agent_installer_tokens WHERE host_id = ?`, h.ID), "its download addresses are ended")
 }
 
@@ -333,7 +340,7 @@ func TestCustomAgentProtectionFalseAlarmsMySQL(t *testing.T) {
 	a.agentSeen(h, t0.Add(30*time.Second))
 	require.NoError(t, customAgentProtectionSweep(a.ctx))
 	assert.Equal(t, "ok", a.state(h))
-	assert.Equal(t, []string{"poll:1", "poll:480"}, a.commands(d), "its check-ins are relaxed again")
+	assert.Equal(t, []string{"poll:1"}, a.commands(d), "nothing can be sent between two check-ins")
 	assert.Empty(t, a.notifications(customNotifyAgentRemoved, false))
 	assert.Empty(t, a.notifications(customNotifyAgentBack, false), "nothing happened, so nothing to record")
 
@@ -341,6 +348,7 @@ func TestCustomAgentProtectionFalseAlarmsMySQL(t *testing.T) {
 	a.agentSeen(h, t0.Add(time.Hour))
 	a.session(d, t0.Add(time.Hour+time.Minute))
 	assert.Equal(t, "ok", a.state(h))
+	assert.Equal(t, []string{"poll:1", "poll:60"}, a.commands(d), "back to once an hour at its next check-in")
 
 	// Seen after we began to wonder, silent again later: the quarter of an hour starts anew.
 	t1 := t0.Add(2 * time.Hour)
@@ -508,4 +516,37 @@ func TestCustomDevicesSilentMySQL(t *testing.T) {
 ON DUPLICATE KEY UPDATE mdm_seen_at = VALUES(mdm_seen_at)`, h.ID)
 	require.NoError(t, customAgentProtectionSweep(a.ctx))
 	assert.Empty(t, a.notifications(customNotifyDeviceSilent, true))
+}
+
+// While protection is on, a device Fleet relaxed to 8 hours checks in every hour, so a
+// removed agent is noticed within the hour; off again, it is given Fleet's 8 hours back.
+func TestCustomAgentProtectionPollScheduleMySQL(t *testing.T) {
+	a := newCustomAgentTest(t)
+	h, d := a.host, a.device
+	now := time.Now()
+	a.agentSeen(h, now)
+
+	a.session(d, now)
+	assert.Empty(t, a.commands(d), "off: Fleet's schedule is left alone")
+	a.turnOn(true)
+	a.session(d, now)
+	a.session(d, now.Add(time.Minute))
+	assert.Equal(t, []string{"poll:60"}, a.commands(d), "sent once")
+
+	// A device Fleet has not relaxed checks in every minute anyway: nothing is sent, and
+	// when Fleet relaxes it (and sends its 8 hours) ours goes out again.
+	h2 := a.newHost("pc-fast", "windows", true)
+	a.agentSeen(h2, now)
+	fast := &customAgentDevice{MDMDeviceID: "dev-pc-1", Relaxed: false}
+	require.NoError(t, customAgentSession(a.ctx, fast, h.UUID, now.Add(2*time.Minute)))
+	assert.Equal(t, []string{"poll:60"}, a.commands(d))
+	a.session(d, now.Add(3*time.Minute))
+	assert.Equal(t, []string{"poll:60", "poll:60"}, a.commands(d))
+
+	// Paused devices keep the hour; off gives the 8 hours back at the next check-in.
+	a.turnOn(false)
+	assert.Equal(t, []string{"poll:60", "poll:60"}, a.commands(d))
+	a.session(d, now.Add(4*time.Minute))
+	a.session(d, now.Add(5*time.Minute))
+	assert.Equal(t, []string{"poll:60", "poll:60", "poll:480"}, a.commands(d))
 }

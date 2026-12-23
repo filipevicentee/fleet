@@ -68,6 +68,13 @@ type customAppVersionFields struct {
 	// LinkCheckProblem is why the server's last check of the link failed, in our words.
 	LinkCheckProblem string `json:"link_check_problem" db:"link_check_problem"`
 	FleetUpdates     bool   `json:"fleet_updates" db:"fleet_updates"`
+	// Required: Fleet installs the app on every device it is offered to that lacks it.
+	Required bool `json:"required" db:"required"`
+	// RequiredTriesFrom: failed tries from before IT last saved the app do not count.
+	RequiredTriesFrom *time.Time `json:"-" db:"required_tries_from"`
+	// Hidden: not on the list people see on their device. Everything Fleet and IT do with
+	// the app goes on as before.
+	Hidden bool `json:"hidden" db:"hidden"`
 
 	SoftwareTitleName string `json:"software_title_name" db:"-"`
 	// CurrentVersion is what devices are compared with; empty unless VersionState is
@@ -231,10 +238,11 @@ func customAppSaveVersionFields(ctx context.Context, tx *sqlx.Tx, app *customApp
 	}
 	_, err := tx.ExecContext(ctx, `
 UPDATE custom_apps SET software_title_id = ?, software_title_manual = ?, file_version = ?, link_version = ?, link_etag = ?,
-  link_last_modified = ?, link_recheck_at = ?, link_check_problem = ?, fleet_updates = ?
+  link_last_modified = ?, link_recheck_at = ?, link_check_problem = ?, fleet_updates = ?,
+  required = ?, required_tries_from = ?, hidden = ?
 WHERE id = ?`,
 		app.SoftwareTitleID, app.SoftwareTitleManual, app.FileVersion, app.LinkVersion, app.LinkETag, app.LinkLastModified,
-		app.LinkRecheckAt, app.LinkCheckProblem, app.FleetUpdates, app.ID)
+		app.LinkRecheckAt, app.LinkCheckProblem, app.FleetUpdates, app.Required, app.RequiredTriesFrom, app.Hidden, app.ID)
 	return ctxerr.Wrap(ctx, err, "save an app's version fields")
 }
 
@@ -427,6 +435,7 @@ type customHostApp struct {
 	// Offered: the app is on this device's own list (its platform and group).
 	Offered      bool `json:"offered"`
 	FleetUpdates bool `json:"fleet_updates"`
+	Required     bool `json:"required"`
 	Installing   bool `json:"installing"`
 }
 
@@ -477,7 +486,7 @@ func customHostAppsEndpoint(ctx context.Context, request interface{}, _ fleet.Se
 		resp.Apps = append(resp.Apps, customHostApp{
 			ID: app.ID, Name: app.Name, CurrentVersion: app.CurrentVersion, VersionState: app.VersionState,
 			InstalledVersion: version, Installed: has, Behind: has && customVersionBehind(version, app.CurrentVersion),
-			Offered: offered, FleetUpdates: app.FleetUpdates, Installing: installing,
+			Offered: offered, FleetUpdates: app.FleetUpdates, Required: app.Required, Installing: installing,
 		})
 	}
 	return resp, nil
@@ -597,8 +606,9 @@ UPDATE custom_apps SET link_recheck_at = NOW(6), link_checked_at = NOW(6), link_
 	return nil
 }
 
-// customAppUpdatesPerPass caps the automatic updates one app starts per pass.
-const customAppUpdatesPerPass = 20
+// customAppUnaskedPerPass caps the updates, and the installs of a required app, that one
+// app starts per pass.
+const customAppUnaskedPerPass = 20
 
 var customAppLinkRechecking atomic.Bool
 
@@ -646,7 +656,10 @@ func customAppVersionsSweep(ctx context.Context) error {
 	if err := customAppsMatchTitles(ctx); err != nil {
 		return err
 	}
-	return customAppBehindSweep(ctx, time.Now())
+	if err := customAppBehindSweep(ctx, time.Now()); err != nil {
+		return err
+	}
+	return customAppsRequiredSweep(ctx)
 }
 
 // customAppsMatchTitles looks again for the software entry of apps that have none: the
@@ -792,12 +805,12 @@ func customAppBehindNotify(ctx context.Context, app *customApp, late, lateNew []
 // customAppUpdateBehind installs the current version on the devices that are behind: one
 // try per device and version. A device that is not offered the app is left alone.
 func customAppUpdateBehind(ctx context.Context, app *customApp, behind map[uint]struct{}) {
-	if app.SourceURL == "" && (app.StoredName == "" || customAppCatalog.dir == "") {
-		return // nothing to install from
+	if !app.canBeInstalled() {
+		return
 	}
 	queued := 0
 	for hostID := range behind {
-		if queued >= customAppUpdatesPerPass {
+		if queued >= customAppUnaskedPerPass {
 			return // the rest at the next pass: not every device downloads at once
 		}
 		// An update that got no answer (the device was off) or was called off may be tried again.
@@ -814,30 +827,8 @@ SELECT COUNT(*) FROM custom_app_installs WHERE app_id = ? AND host_id = ?
 		if tried > 0 {
 			continue
 		}
-		host, err := customCore.ds.Host(ctx, hostID)
-		if err != nil {
-			customCoreLogError(ctx, "app catalog: get a device to update", err, "host_id", hostID)
-			continue
+		if customAppInstallUnasked(ctx, app, hostID, customAppInstallByUpdate) {
+			queued++
 		}
-		groupID, err := customHostGroupID(ctx, hostID)
-		if err != nil || !app.offeredTo(host.Platform, groupID) || customHostCanRunScripts(ctx, host) != nil {
-			continue
-		}
-		// Never in front of a lock or an erase.
-		var held bool
-		if locked, err := customLockLive(ctx, hostID); err != nil || locked {
-			continue
-		}
-		if err := sqlx.GetContext(ctx, customCore.db, &held, `
-SELECT EXISTS (SELECT 1 FROM custom_erases WHERE host_id = ? AND canceled_at IS NULL AND refused_at IS NULL AND outcome = '')`, hostID); err != nil || held {
-			continue
-		}
-		queued++
-		if _, err := customAppQueueInstall(ctx, host, app, customAppInstallByUpdate, "", nil); err != nil {
-			customCoreLogError(ctx, "app catalog: update a device that is behind", err, "app_id", app.ID, "host_id", hostID)
-			continue
-		}
-		customCoreLogInfo(ctx, "app catalog: updating a device that is behind", "app_id", app.ID, "name", app.Name,
-			"host_id", hostID, "to", app.CurrentVersion)
 	}
 }

@@ -151,6 +151,15 @@ func TestCustomAppVersionsMySQL(t *testing.T) {
 	assert.False(t, onPC3.Installed)
 	assert.True(t, onPC3.Offered)
 	assert.Empty(t, c.hostApps(mac))
+	// The same on the devices' own lists.
+	own := c.deviceApps(pc1).Apps[0]
+	assert.Equal(t, "installed", own.Status)
+	assert.Equal(t, "4.40.2", own.InstalledVersion)
+	assert.Equal(t, "4.41.105.0", own.CurrentVersion)
+	assert.True(t, own.UpdateAvailable)
+	assert.False(t, c.deviceApps(pc2).Apps[0].UpdateAvailable)
+	assert.Equal(t, "available", c.deviceApps(pc3).Apps[0].Status)
+	assert.Empty(t, c.deviceApps(pc3).Apps[0].InstalledVersion)
 	// Not for everyone: observers do not see the catalog, and nobody without a login.
 	resp, err = customAppDevicesEndpoint(c.ctx, &customAppRequest{ID: app.ID}, nil)
 	require.NoError(t, err)
@@ -431,4 +440,32 @@ func TestCustomAppLinkRecheckMySQL(t *testing.T) {
 	resp, err = customAppCheckLinkNowEndpoint(admin, &customAppRequest{ID: tool.ID}, nil)
 	require.NoError(t, err)
 	require.Error(t, resp.Error())
+}
+
+func TestCustomDeviceVersion(t *testing.T) {
+	reported := time.Now()
+	before, after := reported.Add(-time.Hour), reported.Add(time.Minute)
+	app := &customApp{customAppVersionFields: customAppVersionFields{CurrentVersion: "4.41"}}
+	done := func(status, target string, at *time.Time) *customAppInstall {
+		return &customAppInstall{Status: status, TargetVersion: target, FinishedAt: at}
+	}
+	for name, c := range map[string]struct {
+		app     *customApp
+		have    string
+		last    *customAppInstall
+		version string
+		update  bool
+	}{
+		"behind":                          {app, "4.40", nil, "4.40", true},
+		"current":                         {app, "4.41.0", nil, "4.41.0", false},
+		"updated, not reported since":     {app, "4.40", done(customAppInstallInstalled, "4.41", &after), "4.41", false},
+		"updated, reported the old since": {app, "4.40", done(customAppInstallInstalled, "4.41", &before), "4.40", true},
+		"an older version was installed":  {app, "4.40", done(customAppInstallInstalled, "4.40", &after), "4.40", true},
+		"the update failed":               {app, "4.40", done(customAppInstallFailed, "4.41", &after), "4.40", true},
+		"current version not known":       {&customApp{}, "4.40", nil, "4.40", false},
+	} {
+		version, update := customDeviceVersion(c.app, c.have, c.last, reported)
+		assert.Equal(t, c.version, version, name)
+		assert.Equal(t, c.update, update, name)
+	}
 }

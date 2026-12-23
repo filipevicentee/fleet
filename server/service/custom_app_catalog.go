@@ -51,6 +51,7 @@ const (
 	customAppNameMaxLen    = 100
 	customAppVersionMaxLen = 50
 	customAppArgsMaxLen    = 500
+	customAppDescMaxLen    = 300
 	// customAppMaxSize is the largest installer file that is taken.
 	customAppMaxSize int64 = 4 << 30
 	// An upload that was cut off leaves a file behind; it is removed after this long.
@@ -135,6 +136,10 @@ CREATE TABLE IF NOT EXISTS custom_apps (
   link_recheck_at       TIMESTAMP(6) NULL,
   link_check_problem    VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   fleet_updates         TINYINT(1) NOT NULL DEFAULT 0,
+  required              TINYINT(1) NOT NULL DEFAULT 0,
+  required_tries_from   TIMESTAMP(6) NULL,
+  hidden                TINYINT(1) NOT NULL DEFAULT 0,
+  description           VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   PRIMARY KEY (id),
   UNIQUE KEY idx_custom_apps_name (name, platform)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`, `
@@ -179,6 +184,11 @@ var customAppAddedColumns = []customColumn{
 	{"custom_apps", "link_recheck_at", "TIMESTAMP(6) NULL"},
 	{"custom_apps", "link_check_problem", "VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
 	{"custom_apps", "fleet_updates", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_apps", "description", "VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	{"custom_apps", "required", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_apps", "required_tries_from", "TIMESTAMP(6) NULL"},
+	{"custom_apps", "hidden", "TINYINT(1) NOT NULL DEFAULT 0"},
+	{"custom_app_installs", "seen_at", "TIMESTAMP(6) NULL"}, // when the device first reported the app after it
 	{"custom_app_installs", "target_version", "VARCHAR(50) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
 }
 
@@ -225,6 +235,8 @@ type customApp struct {
 	// RemoveOld (.msix only): older versions of the package are taken off the device, for
 	// every user, before the new one is installed.
 	RemoveOld bool `json:"remove_old" db:"remove_old"`
+	// Description says what the app is for, to the people who may install it.
+	Description string `json:"description" db:"description"`
 	customAppVersionFields
 	// HasFile says whether an installer file is kept on the Fleet server for the app.
 	HasFile bool `json:"has_file" db:"-"`
@@ -235,7 +247,7 @@ type customApp struct {
 const customAppColumns = `id, name, platform, kind, version, file_name, stored_name, size, sha256, install_args,
   signer, signer_thumbprint, inventory_name, bundle_id, all_groups, uploaded_by, uploaded_at,
   source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at, package_name, package_version, remove_old,
-  software_title_id, software_title_manual, file_version, link_version, link_etag, link_last_modified, link_recheck_at, link_check_problem, fleet_updates`
+  software_title_id, software_title_manual, file_version, link_version, link_etag, link_last_modified, link_recheck_at, link_check_problem, fleet_updates, required, required_tries_from, hidden, description`
 
 func customAppPlatformOfKind(kind string) string {
 	if kind == customAppKindPKG {
@@ -347,6 +359,11 @@ func (a *customApp) offeredTo(platform string, groupID uint) bool {
 		return false
 	}
 	return a.AllGroups || (groupID != 0 && slices.Contains(a.GroupIDs, groupID))
+}
+
+// canBeInstalled says whether there is anything to install the app from.
+func (a *customApp) canBeInstalled() bool {
+	return a.SourceURL != "" || (a.StoredName != "" && customAppCatalog.dir != "")
 }
 
 // customAppsAuthorize lets through who may manage the catalog: whoever may both upload
@@ -501,6 +518,12 @@ type customAppSettings struct {
 	SoftwareTitleID *uint `json:"software_title_id"`
 	// FleetUpdates: Fleet installs the current version on devices that have an older one.
 	FleetUpdates *bool `json:"fleet_updates"`
+	// Required: Fleet installs the app on every device it is offered to that lacks it.
+	Required *bool `json:"required"`
+	// Hidden: see customAppVersionFields.
+	Hidden *bool `json:"hidden"`
+	// Description: what the app is for, shown on the device. Kept as one line.
+	Description *string `json:"description"`
 }
 
 // apply checks the settings and puts them on the app.
@@ -524,6 +547,14 @@ func (s customAppSettings) apply(ctx context.Context, app *customApp) error {
 	if s.FleetUpdates != nil {
 		app.FleetUpdates = *s.FleetUpdates
 	}
+	if s.Required != nil {
+		app.Required = *s.Required
+	}
+	if s.Hidden != nil {
+		app.Hidden = *s.Hidden
+	}
+	now := time.Now()
+	app.RequiredTriesFrom = &now
 	if s.SoftwareTitleID != nil {
 		if err := app.pointTo(ctx, *s.SoftwareTitleID); err != nil {
 			return err
@@ -534,6 +565,12 @@ func (s customAppSettings) apply(ctx context.Context, app *customApp) error {
 	}
 	if s.GroupIDs != nil {
 		app.GroupIDs = slices.Compact(slices.Sorted(slices.Values(*s.GroupIDs)))
+	}
+	if s.Description != nil {
+		app.Description = strings.Join(strings.Fields(*s.Description), " ")
+	}
+	if problem := customAppTextProblem(app.Description, customAppDescMaxLen); problem != "" {
+		invalid.Append("description", "The description "+problem)
 	}
 	if app.Name == "" {
 		invalid.Append("name", "Enter the app's name")
@@ -587,12 +624,12 @@ func customAppSave(ctx context.Context, app *customApp) error {
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO custom_apps (name, platform, kind, version, file_name, stored_name, size, sha256, install_args,
   signer, signer_thumbprint, inventory_name, bundle_id, all_groups, uploaded_by, uploaded_at,
-  source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at, package_name, package_version, remove_old)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  source_url, url_signer, url_signer_id, link_checked_at, link_problem, link_problem_at, package_name, package_version, remove_old, description)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			app.Name, app.Platform, app.Kind, app.Version, app.FileName, app.StoredName, app.Size, app.SHA256, app.InstallArgs,
 			app.Signer, app.Thumbprint, app.Inventory, app.BundleID, app.AllGroups, app.UploadedBy,
 			app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt, app.LinkProblem, app.LinkProblemAt,
-			app.PackageName, app.PackageVersion, app.RemoveOld)
+			app.PackageName, app.PackageVersion, app.RemoveOld, app.Description)
 		if err != nil {
 			return customAppSaveError(ctx, err)
 		}
@@ -603,12 +640,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(6), ?, ?, ?, ?, ?, ?, ?
 UPDATE custom_apps SET name = ?, kind = ?, version = ?, file_name = ?, stored_name = ?, size = ?, sha256 = ?, install_args = ?,
   signer = ?, signer_thumbprint = ?, inventory_name = ?, bundle_id = ?, all_groups = ?, uploaded_by = ?, uploaded_at = ?,
   source_url = ?, url_signer = ?, url_signer_id = ?, link_checked_at = ?, link_problem = ?, link_problem_at = ?,
-  package_name = ?, package_version = ?, remove_old = ?
+  package_name = ?, package_version = ?, remove_old = ?, description = ?
 WHERE id = ?`,
 			app.Name, app.Kind, app.Version, app.FileName, app.StoredName, app.Size, app.SHA256, app.InstallArgs,
 			app.Signer, app.Thumbprint, app.Inventory, app.BundleID, app.AllGroups, app.UploadedBy, app.UploadedAt,
 			app.SourceURL, app.URLSigner, app.URLSignerID, app.LinkCheckedAt, app.LinkProblem, app.LinkProblemAt,
-			app.PackageName, app.PackageVersion, app.RemoveOld, app.ID)
+			app.PackageName, app.PackageVersion, app.RemoveOld, app.Description, app.ID)
 		if err != nil {
 			return customAppSaveError(ctx, err)
 		}
@@ -628,6 +665,8 @@ WHERE id = ?`,
 		return ctxerr.Wrap(ctx, err, "commit app")
 	}
 	app.fillVersion(ctx)
+	// What IT changed (required, the groups) is acted on at the next minute's pass.
+	customAppVersionsLast.Store(0)
 	return nil
 }
 

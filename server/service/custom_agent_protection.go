@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/fleetdm/fleet/v4/server/contexts/ctxerr"
 	"github.com/fleetdm/fleet/v4/server/contexts/viewer"
 	"github.com/fleetdm/fleet/v4/server/fleet"
+	"github.com/fleetdm/fleet/v4/server/mdm/microsoft/syncml"
 	eu "github.com/fleetdm/fleet/v4/server/platform/endpointer"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -51,8 +53,13 @@ const (
 	// A suspect whose agent is still silent after this long gets the installer.
 	customAgentConfirm = 15 * time.Minute
 	// The installer is sent again after this long without the agent, this many times in all.
-	customAgentRetryEvery  = 30 * time.Minute
-	customAgentMaxAttempts = 3
+	customAgentRetryEvery = 30 * time.Minute
+	// While protection is on, a device Fleet had relaxed to one MDM check-in every 8 hours
+	// checks in this often instead (minutes), and this often while its agent is silent.
+	customAgentPollMinutes        = 60
+	customAgentPollMinutesSuspect = 1
+	customAgentPollMinutesFleet   = 480
+	customAgentMaxAttempts        = 3
 	// A download address works this long, and this long after its first use: Fleet shows
 	// the text of MDM commands to read-only users too, so an address must not stay good.
 	customAgentTokenLife         = time.Hour
@@ -85,6 +92,7 @@ CREATE TABLE IF NOT EXISTS custom_agent_protection_hosts (
   attempts        INT UNSIGNED NOT NULL DEFAULT 0,
   last_attempt_at TIMESTAMP(6) NULL,
   gave_up_at      TIMESTAMP(6) NULL,
+  poll_minutes    INT UNSIGNED NOT NULL DEFAULT 0,
   PRIMARY KEY (host_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`, `
 CREATE TABLE IF NOT EXISTS custom_agent_installer (
@@ -106,6 +114,12 @@ CREATE TABLE IF NOT EXISTS custom_agent_installer_tokens (
   expires_at   TIMESTAMP(6) NOT NULL,
   PRIMARY KEY (token_sha256)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`}
+
+// customAgentProtectionColumns are columns added after the table first went out.
+// poll_minutes: the MDM check-in schedule we last sent the device (0: none, Fleet's own).
+var customAgentProtectionColumns = []customColumn{
+	{"custom_agent_protection_hosts", "poll_minutes", "INT UNSIGNED NOT NULL DEFAULT 0"},
+}
 
 var (
 	customAgentStoredNameRE  = regexp.MustCompile(`^agent-[0-9a-f]{32}\.msi$`)
@@ -560,20 +574,24 @@ type customAgentHostRow struct {
 	PausedBy      string     `db:"paused_by"`
 	MDMSeenAt     *time.Time `db:"mdm_seen_at"`
 	SuspectAt     *time.Time `db:"suspect_at"`
-	FastPoll      bool       `db:"fast_poll"`
 	IncidentAt    *time.Time `db:"incident_at"`
 	Attempts      uint       `db:"attempts"`
 	LastAttemptAt *time.Time `db:"last_attempt_at"`
 	GaveUpAt      *time.Time `db:"gave_up_at"`
+	PollMinutes   uint       `db:"poll_minutes"`
 }
 
-const customAgentHostColumns = `host_id, paused, paused_by, mdm_seen_at, suspect_at, fast_poll, incident_at, attempts, last_attempt_at, gave_up_at`
+const customAgentHostColumns = `host_id, paused, paused_by, mdm_seen_at, suspect_at, incident_at, attempts, last_attempt_at, gave_up_at, poll_minutes`
 
 func customAgentHostRowOf(ctx context.Context, hostID uint) (*customAgentHostRow, error) {
-	row := customAgentHostRow{HostID: hostID}
+	var row customAgentHostRow
 	err := sqlx.GetContext(ctx, customCore.db, &row,
 		`SELECT `+customAgentHostColumns+` FROM custom_agent_protection_hosts WHERE host_id = ?`, hostID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Not row: sqlx has already pointed its times at zero values, which are not nil.
+		return &customAgentHostRow{HostID: hostID}, nil
+	case err != nil:
 		return nil, ctxerr.Wrap(ctx, err, "select agent protection of a device")
 	}
 	return &row, nil
@@ -612,12 +630,12 @@ func customOnWindowsMDMSession(ctx context.Context, device *fleet.MDMWindowsEnro
 }
 
 // customAgentSession is one MDM check-in of a device, at the time now.
-func customAgentSession(ctx context.Context, device *customAgentDevice, hostUUID string, now time.Time) error {
+func customAgentSession(ctx context.Context, device *customAgentDevice, hostUUID string, now time.Time) (err error) {
 	var host struct {
 		ID   uint      `db:"id"`
 		Seen time.Time `db:"seen"`
 	}
-	err := sqlx.GetContext(ctx, customCore.db, &host, `
+	err = sqlx.GetContext(ctx, customCore.db, &host, `
 SELECT h.id, COALESCE(hst.seen_time, h.created_at) AS seen
 FROM hosts h LEFT JOIN host_seen_times hst ON hst.host_id = h.id
 WHERE h.uuid = ? AND h.platform = 'windows' ORDER BY h.id LIMIT 1`, hostUUID)
@@ -632,6 +650,12 @@ INSERT INTO custom_agent_protection_hosts (host_id, mdm_seen_at) VALUES (?, ?)
 ON DUPLICATE KEY UPDATE mdm_seen_at = VALUES(mdm_seen_at)`, host.ID, now.UTC()); err != nil {
 		return ctxerr.Wrap(ctx, err, "note an MDM check-in")
 	}
+	// Whatever this check-in changes, the device's schedule is set to match at its end.
+	defer func() {
+		if pollErr := customAgentPollReconcile(ctx, host.ID, device); err == nil {
+			err = pollErr
+		}
+	}()
 	on, err := customAgentProtectionOn(ctx)
 	if err != nil {
 		return err
@@ -648,7 +672,7 @@ ON DUPLICATE KEY UPDATE mdm_seen_at = VALUES(mdm_seen_at)`, host.ID, now.UTC());
 			return err
 		}
 		// It reported after we began to wonder and is silent again: wonder afresh.
-		row.SuspectAt, row.FastPoll = nil, false
+		row.SuspectAt = nil
 	}
 	// A locked device does not start Windows, and an erased one has no agent on purpose.
 	if held, err := customAgentHeld(ctx, host.ID); err != nil || held {
@@ -656,16 +680,9 @@ ON DUPLICATE KEY UPDATE mdm_seen_at = VALUES(mdm_seen_at)`, host.ID, now.UTC());
 	}
 
 	if row.SuspectAt == nil {
-		fast := false
-		if device.Relaxed {
-			if err := customAgentSetPoll(ctx, device, false); err != nil {
-				return err
-			}
-			fast = true
-		}
 		_, err := customCore.db.ExecContext(ctx, `
-UPDATE custom_agent_protection_hosts SET suspect_at = ?, fast_poll = ?, incident_at = NULL, attempts = 0,
-  last_attempt_at = NULL, gave_up_at = NULL WHERE host_id = ?`, now.UTC(), fast, host.ID)
+UPDATE custom_agent_protection_hosts SET suspect_at = ?, incident_at = NULL, attempts = 0,
+  last_attempt_at = NULL, gave_up_at = NULL WHERE host_id = ?`, now.UTC(), host.ID)
 		return ctxerr.Wrap(ctx, err, "note a device whose agent is silent")
 	}
 	// Two check-ins of one device can be handled at once: each step below is taken by
@@ -699,11 +716,6 @@ UPDATE custom_agent_protection_hosts SET suspect_at = ?, fast_poll = ?, incident
 		if mine, err := claim("give up on a removed agent", "gave_up_at = ?", "gave_up_at IS NULL", now.UTC(), host.ID); err != nil || !mine {
 			return err
 		}
-		if row.FastPoll && device.Relaxed {
-			if err := customAgentSetPoll(ctx, device, true); err != nil {
-				return err
-			}
-		}
 		_, err := customNotify(ctx, customNotification{
 			Type: customNotifyAgentNotBack, HostID: host.ID,
 			Detail: fmt.Sprintf("Fleet sent the agent installer over MDM %d times and the agent has not reported. "+
@@ -730,14 +742,54 @@ SELECT EXISTS (SELECT 1 FROM custom_erases WHERE host_id = ? AND canceled_at IS 
 	return erasing, ctxerr.Wrap(ctx, err, "look for an erase of the device")
 }
 
-// customAgentSetPoll sets how often the device checks in over MDM: every minute, or
-// Fleet's relaxed 8 hours. Fleet's own note of what it asked for is left as it is.
-func customAgentSetPoll(ctx context.Context, device *customAgentDevice, relaxed bool) error {
-	cmd, err := buildPollScheduleCommand(relaxed)
+// customAgentPollReconcile sets how often the device checks in over MDM, when that is
+// not what we last sent it: every minute while its agent is silent, every hour otherwise,
+// and Fleet's 8 hours again once protection is off. Only a device Fleet has relaxed is
+// touched (the others check in every minute anyway), and Fleet's own note of what it
+// asked for is left as it is: Fleet sends its schedule again only when that note changes,
+// and then the device passes through "not relaxed" here, which sets ours back to none.
+func customAgentPollReconcile(ctx context.Context, hostID uint, device *customAgentDevice) error {
+	on, err := customAgentProtectionOn(ctx)
+	if err != nil {
+		return err
+	}
+	row, err := customAgentHostRowOf(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	var want uint
+	switch {
+	case !device.Relaxed || !on:
+	case row.SuspectAt != nil && row.GaveUpAt == nil && !row.Paused:
+		want = customAgentPollMinutesSuspect
+	default:
+		want = customAgentPollMinutes
+	}
+	if want == row.PollMinutes {
+		return nil
+	}
+	// One of two check-ins handled at once sends it.
+	res, err := customCore.db.ExecContext(ctx,
+		`UPDATE custom_agent_protection_hosts SET poll_minutes = ? WHERE host_id = ? AND poll_minutes = ?`, want, hostID, row.PollMinutes)
+	if err != nil {
+		return ctxerr.Wrap(ctx, err, "note the MDM check-in schedule")
+	}
+	if n, _ := res.RowsAffected(); n == 0 || !device.Relaxed {
+		return nil
+	}
+	minutes := want
+	if minutes == 0 {
+		minutes = customAgentPollMinutesFleet
+	}
+	cmdUUID := uuid.NewString()
+	cmd := newSyncMLCmdInt(fleet.CmdReplace, syncml.DMClientPollIntervalLocURI, strconv.FormatUint(uint64(minutes), 10))
+	cmd.CmdID = fleet.CmdID{Value: cmdUUID}
+	raw, err := xml.Marshal(cmd)
 	if err != nil {
 		return ctxerr.Wrap(ctx, err, "build the MDM check-in schedule")
 	}
-	err = customCore.ds.MDMWindowsInsertCommandForHosts(ctx, []string{device.MDMDeviceID}, cmd)
+	err = customCore.ds.MDMWindowsInsertCommandForHosts(ctx, []string{device.MDMDeviceID},
+		&fleet.MDMWindowsCommand{CommandUUID: cmdUUID, RawCommand: raw, TargetLocURI: syncml.DMClientPollIntervalLocURI})
 	return ctxerr.Wrap(ctx, err, "queue the MDM check-in schedule")
 }
 
@@ -815,11 +867,6 @@ func customAgentStandDown(ctx context.Context, row *customAgentHostRow, device *
 	if err := customAgentRevokeTokens(ctx, row.HostID); err != nil {
 		return err
 	}
-	if row.FastPoll && device != nil && device.Relaxed && row.GaveUpAt == nil {
-		if err := customAgentSetPoll(ctx, device, true); err != nil {
-			return err
-		}
-	}
 	_, err := customCore.db.ExecContext(ctx, `
 UPDATE custom_agent_protection_hosts SET suspect_at = NULL, fast_poll = 0, incident_at = NULL, attempts = 0,
   last_attempt_at = NULL, gave_up_at = NULL WHERE host_id = ?`, row.HostID)
@@ -845,7 +892,7 @@ func customAgentProtectionSweep(ctx context.Context) error {
 		UUID string `db:"uuid"`
 	}
 	if err := sqlx.SelectContext(ctx, customCore.db, &back, `
-SELECT p.host_id, p.paused, p.paused_by, p.mdm_seen_at, p.suspect_at, p.fast_poll, p.incident_at, p.attempts,
+SELECT p.host_id, p.paused, p.paused_by, p.mdm_seen_at, p.suspect_at, p.incident_at, p.attempts,
   p.last_attempt_at, p.gave_up_at, h.uuid
 FROM custom_agent_protection_hosts p
 JOIN hosts h ON h.id = p.host_id

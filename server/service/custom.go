@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
 		}
 	}
-	return customCoreEnsureColumns(ctx, slices.Concat(customPasswordColumns, customNotificationColumns, customAppAddedColumns))
+	return customCoreEnsureColumns(ctx, slices.Concat(customPasswordColumns, customNotificationColumns, customAppAddedColumns, customAgentProtectionColumns))
 }
 
 // customColumn is a column that was added to one of our tables after the table first

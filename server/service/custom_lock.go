@@ -1445,6 +1445,7 @@ INSERT INTO custom_locks (host_id, host_name, nonce, agent_key_sha256, recovery_
 		host.ID, customCleanText(name, 255), nonce, agentKey, keyID, user.ID, user.Email); err != nil {
 		return fail(ctxerr.Wrap(ctx, err, "record lock request"))
 	}
+	customAppUnaskedStepAside(bg, host.ID)
 	if _, err := customQueueScript(bg, customScriptJob{
 		Host: host, Script: customScriptLockDevice, Contents: contents, Nonce: nonce, Source: customRunByUser, User: user,
 	}); err != nil {

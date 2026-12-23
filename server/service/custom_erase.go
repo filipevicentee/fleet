@@ -1189,6 +1189,7 @@ INSERT INTO custom_erases (host_id, host_name, nonce, agent_key_sha256, user_id,
 		host.ID, customCleanText(name, 255), nonce, agentKey, user.ID, user.Email, requestedAt); err != nil {
 		return fail(ctxerr.Wrap(ctx, err, "record erase request"))
 	}
+	customAppUnaskedStepAside(bg, host.ID)
 	if _, err := customQueueScript(bg, customScriptJob{
 		Host: host, Script: customScriptEraseDevice, Contents: customRenderErase(nonce, requestedAt, agentKey),
 		Nonce: nonce, Source: customRunByUser, User: user,

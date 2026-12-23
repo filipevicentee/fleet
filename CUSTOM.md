@@ -1292,7 +1292,46 @@ Rules:
   or bundle ID the file gives), or our last install of it on that device succeeded.
   After an install the device is asked to refetch. This "Installed" does not compare
   versions; that is done separately (see "Versions, warnings and updates").
-- One install of an app per device at a time; at most 10 waiting per device. An install
+- What the device's own list says about each app, besides its state (added 2026-12-22,
+  for the "Indie Services" desktop app; Fleet's own page `/device/<token>/apps` does not
+  show it): `description` (what the app is for; `custom_apps.description`, at most 300
+  characters, kept as one line, set in the console app's form), `installed_version`,
+  `current_version`, `update_available`, and `problem` also for a failed UPDATE of an app
+  that is there (status `installed`). An update that went through since the device last
+  reported its software already counts (`customDeviceVersion`): the new version is told
+  and no update is offered. An app whose inventory entry has another name (picked by IT)
+  now counts as installed there too.
+- Required apps (added 2026-12-22; `custom_app_required.go`; a tick box in the console's
+  form): Fleet installs the app by itself on every device it is offered to that does not
+  have it, and again when it goes missing. Off by default; admins and maintainers.
+  - Which devices: platform and group as for the device's list; software reported at least
+    once; seen in the last day; can run scripts; no live lock, no open erase. At most 20
+    per app and pass; the pass runs every 10 minutes, and within a minute after an app is
+    saved.
+  - "Has it": Fleet's inventory reports it in whatever version (the linked entry, or a
+    program of the same name / bundle ID, also with another version in its name: "7-Zip
+    23.01 (x64)" for "7-Zip 24.08 (x64)"; a browser extension of that name does not
+    count). An app the inventory never shows counts as there once a required install of
+    ours succeeded, until the device enrolls afresh. `custom_app_installs.seen_at` is when
+    a device first reported the app after an install: only then can it go missing.
+  - At most 3 tries per device within 7 days, an hour apart at least; the count starts
+    again when IT saves the app (`custom_apps.required_tries_from`) or the device enrolls
+    afresh. No answer, canceled and withdrawn do not count. "App install failed" comes
+    after the last try only, and closes when an install works.
+  - Waiting required installs are withdrawn when the app is no longer required or no
+    longer offered to the device. A lock or an erase takes all installs Fleet started by
+    itself (required, updates) out of the device's queue first
+    (`customAppUnaskedStepAside` in our `custom_lock.go` and `custom_erase.go`).
+  - It installs what is missing; an OLD version is only updated with "Fleet updates it".
+  - Known limits: an app that installs and keeps disappearing uses up its 3 tries a week
+    without an alert; an app with only a link that Fleet could not check ("Not verified")
+    is not installed until the check works; a missing installer file is only in the
+    server's log.
+- Hidden apps (added 2026-12-22; "Hide on devices" in the console's form; `custom_apps.hidden`):
+  not on the list people see on their device, and not installable from there
+  (`customAppsOfferedTo`). Required, "Fleet updates it", warnings, alerts and IT's own
+  installs go on as before. Meant for Indie Services itself.
+- One install of an app per device at a time; at most 10 that the person asked for waiting per device. An install
   asked at the device that gets no answer in 1 hour is "failed" (and its script is
   canceled); one asked by IT waits 7 days. A late answer from the device still counts.
   Replacing or removing an app calls off its waiting installs.
@@ -1396,17 +1435,22 @@ The agent and Windows' own MDM client are two separate lines to a device. A devi
 still checks in over MDM while its agent is silent has had its agent stopped or
 uninstalled. Then:
 
+0. While protection is on, every device Fleet had relaxed to one MDM check-in every 8
+   hours (it does that for every device whose agent can wake MDM) checks in every HOUR
+   instead (since 2026-12-18, the user's choice: an agent removed right before a check-in
+   was otherwise unnoticed for 8 hours). Sent at the device's next check-in, once;
+   `poll_minutes` holds what we last sent. Off again: Fleet's 8 hours are sent back at
+   the next check-in.
 1. First MDM check-in with an agent not seen for 10 minutes: the device is a suspect
-   ("Agent silent"). If Fleet had relaxed its MDM check-ins to one every 8 hours (it does
-   that for every device whose agent can wake MDM), they are set back to once a minute.
+   ("Agent silent"), and its check-ins are set to once a minute.
 2. Still no agent 15 minutes later: Fleet queues Windows' own "download this .msi and
    install it" MDM command (`EnterpriseDesktopAppManagement`, the same settings Fleet's
    core uses for its stock agent) pointing at OUR installer on this server, and raises
    "Agent removed".
 3. Sent again every 30 minutes, 3 times in all. Then "Agent not put back", and the
-   check-ins are relaxed again.
+   check-ins go back to hourly.
 4. When the agent reports again: both entries close, a record "Agent is back" is added,
-   and the check-ins are relaxed again.
+   and the check-ins go back to hourly (at the device's next check-in).
 
 Also:
 
@@ -1460,8 +1504,8 @@ open, nor for one deleted from Fleet.
 - Someone with administrator rights who removes BOTH the agent and the MDM connection
   (by force; the profile only takes the button away) is not stopped. Only "MDM is on"
   cannot fail then either (no agent to ask): "Device silent" after 14 days is the signal.
-- Speed: a settled device checks in over MDM every 8 hours, so the first sign can take
-  that long, plus 15 minutes. A device restart also makes an MDM check-in.
+- Speed: a device checks in over MDM every hour while protection is on, so the first
+  sign can take that long, plus 15 minutes. A device restart also makes an MDM check-in.
 - A device that is on but cannot run its agent for another reason (broken install,
   security software) is treated the same: it gets the installer. That is intended.
 - NOT verified on a device (2026-12-18): that Windows installs the same .msi product
