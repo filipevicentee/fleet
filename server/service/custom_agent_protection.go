@@ -278,7 +278,7 @@ func customAgentAdmin(ctx context.Context) (*fleet.User, error) {
 	return user, nil
 }
 
-func customAgentUploadInstallerEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customAgentUploadInstallerEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customAgentInstallerUpload)
 	kept := false
 	defer func() {
@@ -318,15 +318,17 @@ ON DUPLICATE KEY UPDATE stored_name = VALUES(stored_name), file_name = VALUES(fi
 		return customAgentProtectionResponse{Err: ctxerr.Wrap(ctx, err, "save the agent installer")}, nil
 	}
 	customCoreLogInfo(ctx, "agent protection: installer replaced", "by", user.Email, "version", version)
+	customLog(ctx, svc, customLogAgentInstallerAdded, customLogDetails{"file_name": req.FileName, "version": version})
 	return customAgentProtectionOverview(ctx), nil
 }
 
-func customAgentDeleteInstallerEndpoint(ctx context.Context, _ interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customAgentDeleteInstallerEndpoint(ctx context.Context, _ interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	user, err := customAgentAdmin(ctx)
 	if err != nil {
 		return customAgentProtectionResponse{Err: err}, nil
 	}
-	if _, err := customCore.db.ExecContext(ctx, `DELETE FROM custom_agent_installer WHERE id = 1`); err != nil {
+	res, err := customCore.db.ExecContext(ctx, `DELETE FROM custom_agent_installer WHERE id = 1`)
+	if err != nil {
 		return customAgentProtectionResponse{Err: ctxerr.Wrap(ctx, err, "remove the agent installer")}, nil
 	}
 	// Removed means removed: nothing that was sent before fetches it any more.
@@ -334,6 +336,9 @@ func customAgentDeleteInstallerEndpoint(ctx context.Context, _ interface{}, _ fl
 		return customAgentProtectionResponse{Err: err}, nil
 	}
 	customCoreLogInfo(ctx, "agent protection: installer removed", "by", user.Email)
+	if removed, _ := res.RowsAffected(); removed > 0 {
+		customLog(ctx, svc, customLogAgentInstallerDeleted, nil)
+	}
 	return customAgentProtectionOverview(ctx), nil
 }
 
@@ -1095,7 +1100,7 @@ type customSetAgentProtectionRequest struct {
 	Enabled bool `json:"enabled"`
 }
 
-func customSetAgentProtectionEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetAgentProtectionEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetAgentProtectionRequest)
 	user, err := customAgentAdmin(ctx)
 	if err != nil {
@@ -1109,6 +1114,11 @@ func customSetAgentProtectionEndpoint(ctx context.Context, request interface{}, 
 		return customAgentProtectionResponse{Err: err}, nil
 	}
 	customCoreLogInfo(ctx, "agent protection: switched "+value, "by", user.Email)
+	kind := customLogAgentProtectionOn
+	if !req.Enabled {
+		kind = customLogAgentProtectionOff
+	}
+	customLog(ctx, svc, kind, nil)
 	// The profile now, not at the next minute: the page shows what is true.
 	if err := customAgentProfileEnsure(ctx, req.Enabled); err != nil {
 		customCoreLogError(ctx, "agent protection: the MDM profile", err)
@@ -1187,7 +1197,7 @@ func customGetHostAgentProtectionEndpoint(ctx context.Context, request interface
 
 // customSetHostAgentProtectionEndpoint pauses protection for one device, for IT's own
 // work on it (taking the agent off, a reinstall), and switches it on again.
-func customSetHostAgentProtectionEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetHostAgentProtectionEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customHostAgentProtectionRequest)
 	if _, err := customAppsAuthorize(ctx); err != nil {
 		return customHostAgentProtectionResponse{Err: err}, nil
@@ -1229,5 +1239,10 @@ ON DUPLICATE KEY UPDATE paused = VALUES(paused), paused_by = VALUES(paused_by)`,
 			}
 		}
 	}
+	kind := customLogAgentPaused
+	if !*req.Paused {
+		kind = customLogAgentResumed
+	}
+	customLogHost(ctx, svc, kind, host, nil)
 	return customHostAgentProtection(ctx, host), nil
 }

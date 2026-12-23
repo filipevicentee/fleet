@@ -2706,6 +2706,7 @@ func putHostDeviceMappingEndpoint(ctx context.Context, request interface{}, svc 
 	if err != nil {
 		return putHostDeviceMappingResponse{Err: err}, nil
 	}
+	customLogUsedBySetting(ctx, svc, req.ID, req.Source, req.Email) // CUSTOM: logs
 	return putHostDeviceMappingResponse{HostID: req.ID, DeviceMapping: dms}, nil
 }
 

@@ -89,3 +89,45 @@ func TestCustomHostActionsMySQL(t *testing.T) {
 	require.ErrorContains(t, run(admin, mac, "restart").Err, fleet.RunScriptScriptsDisabledGloballyErrMsg)
 	assert.Len(t, queued(mac), 1)
 }
+
+// Our own record of a restart: without it the lists of runs show a nameless script.
+func TestCustomHostActionRecordedMySQL(t *testing.T) {
+	c := newCustomCoreTest(t)
+	host := c.newHost("pc", "windows", true)
+	admin := c.as(c.admin)
+
+	gone, cancel := context.WithCancel(admin)
+	cancel() // the browser went away: the run is queued all the same, so it is recorded
+	customRecordHostActionRun(gone, host, "restart", "run-1")
+	customRecordHostActionRun(admin, host, "shutdown", "run-2")
+	c.exec(`UPDATE custom_script_runs SET queued_at = NOW(6) - INTERVAL 1 HOUR WHERE execution_id = 'run-2'`)
+
+	runs := func() map[string]customScriptRun {
+		resp, err := customListScriptRunsEndpoint(admin, &customListScriptRunsRequest{}, nil)
+		require.NoError(t, err)
+		require.NoError(t, resp.Error())
+		byID := map[string]customScriptRun{}
+		for _, r := range resp.(customListScriptRunsResponse).Runs {
+			byID[r.ExecutionID] = r
+		}
+		return byID
+	}
+	got := runs()
+	require.Len(t, got, 2)
+	assert.Equal(t, "Restart", got["run-1"].ScriptName)
+	assert.Equal(t, "builtin:restart", got["run-1"].Script)
+	assert.Equal(t, customRunByUser, got["run-1"].Source)
+	assert.Equal(t, c.admin.Email, got["run-1"].UserEmail)
+	assert.Equal(t, "Shut down", got["run-2"].ScriptName)
+
+	// Its result closes the record and raises no alert, whatever it was.
+	customScriptRunFinished(c.ctx, host.ID, "run-1", 1, "no", false)
+	require.NotNil(t, runs()["run-1"].ExitCode)
+	assert.EqualValues(t, 1, *runs()["run-1"].ExitCode)
+	assert.Zero(t, c.count(`SELECT COUNT(*) FROM custom_notifications`))
+
+	// Canceled in Fleet: the catch-up closes the record.
+	require.NoError(t, customScriptRunsCatchUp(c.ctx))
+	assert.NotNil(t, runs()["run-2"].FinishedAt)
+	assert.Nil(t, runs()["run-2"].ExitCode)
+}

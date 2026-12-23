@@ -29,6 +29,7 @@ import (
 
 	activity_api "github.com/fleetdm/fleet/v4/server/activity/api"
 	"github.com/fleetdm/fleet/v4/server/contexts/ctxerr"
+	"github.com/fleetdm/fleet/v4/server/contexts/viewer"
 	"github.com/fleetdm/fleet/v4/server/fleet"
 	eu "github.com/fleetdm/fleet/v4/server/platform/endpointer"
 	"github.com/jmoiron/sqlx"
@@ -357,6 +358,34 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		Source: job.Source, PolicyID: job.PolicyID, PolicyName: job.PolicyName, UserEmail: email, ExecutionID: queued.ExecutionID,
 		Nonce: job.Nonce,
 	}, nil
+}
+
+// customRecordHostActionRun gives a restart or shutdown, which Fleet itself queues, a record like
+// our other runs: without it the lists of runs have no name for it. The run goes ahead without
+// the record; a result that arrives before it is picked up by the catch-up.
+func customRecordHostActionRun(ctx context.Context, host *fleet.Host, action, executionID string) {
+	if !customCoreReady.Load() {
+		return
+	}
+	ctx = context.WithoutCancel(ctx) // the run is queued already, also when the browser is gone
+	var email string
+	if vc, ok := viewer.FromContext(ctx); ok && vc.User != nil {
+		email = vc.User.Email
+	}
+	hostName := host.DisplayName()
+	if label, ok := customHostLabelOf(ctx, host.ID); ok {
+		hostName = label.Name
+	}
+	name := "Restart"
+	if action == "shutdown" {
+		name = "Shut down"
+	}
+	if _, err := customCore.db.ExecContext(ctx, `
+INSERT INTO custom_script_runs (host_id, host_name, script, script_name, source, policy_name, user_email, execution_id, nonce)
+VALUES (?, ?, ?, ?, ?, '', ?, ?, '')`,
+		host.ID, customCleanText(hostName, 255), "builtin:"+action, name, customRunByUser, email, executionID); err != nil {
+		customCoreLogError(ctx, "record a restart or shutdown", err, "host_id", host.ID, "execution_id", executionID)
+	}
 }
 
 // customScriptRunPending returns the run of that script that is queued or running on the

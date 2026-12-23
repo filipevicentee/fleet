@@ -94,7 +94,7 @@ ORDER BY es.created_at, es.secret`)
 	return customGroupEnrollSecretsResponse{Secrets: secrets}, nil
 }
 
-func customSetGroupEnrollSecretEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetGroupEnrollSecretEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetGroupEnrollSecretRequest)
 	if err := customGroupsAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
 		return customGroupResponse{Err: err}, nil
@@ -112,16 +112,28 @@ func customSetGroupEnrollSecretEndpoint(ctx context.Context, request interface{}
 		secretID = *req.SecretID
 	}
 	if secretID == "" {
-		if _, err := customGroups.db.ExecContext(ctx, `DELETE FROM custom_group_enroll_secrets WHERE group_id = ?`, group.ID); err != nil {
+		res, err := customGroups.db.ExecContext(ctx, `DELETE FROM custom_group_enroll_secrets WHERE group_id = ?`, group.ID)
+		if err != nil {
 			return customGroupResponse{Err: ctxerr.Wrap(ctx, err, "remove group enroll secret")}, nil
 		}
 		customGroupsLog(ctx, "group enroll secret removed", "group_id", group.ID)
+		if removed, _ := res.RowsAffected(); removed > 0 {
+			customLog(ctx, svc, customLogGroupSecretUnlinked, customLogDetails{"group_id": group.ID, "group_name": group.Name})
+		}
 	} else {
+		var linked bool // only for the log entry
+		if err := sqlx.GetContext(ctx, customGroups.db, &linked,
+			`SELECT EXISTS (SELECT 1 FROM custom_group_enroll_secrets WHERE group_id = ? AND secret_sha256 = ?)`, group.ID, secretID); err != nil {
+			customGroupsLogError(ctx, "look up a group's enroll secret", err, "group_id", group.ID)
+		}
 		if err := customGroupsLinkEnrollSecret(ctx, group, secretID); err != nil {
 			return customGroupResponse{Err: err}, nil
 		}
 		// Neither the secret nor its hash is logged: a short hand-typed secret could be guessed from the hash.
 		customGroupsLog(ctx, "group enroll secret set", "group_id", group.ID)
+		if !linked {
+			customLog(ctx, svc, customLogGroupSecretLinked, customLogDetails{"group_id": group.ID, "group_name": group.Name})
+		}
 	}
 
 	detail, err := customGroupsDetail(ctx, group.ID)

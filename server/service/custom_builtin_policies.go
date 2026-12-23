@@ -682,7 +682,7 @@ func customGetBuiltinPoliciesEndpoint(ctx context.Context, _ interface{}, _ flee
 
 // customSetBuiltinPoliciesEndpoint turns a set on or off, for those who may add and delete
 // policies in Fleet. On makes its policies, off deletes them.
-func customSetBuiltinPoliciesEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetBuiltinPoliciesEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetBuiltinPoliciesRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customBuiltinPoliciesResponse{Err: err}, nil }
 	if err := customCoreAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
@@ -711,6 +711,11 @@ ON DUPLICATE KEY UPDATE enabled = VALUES(enabled), updated_by = VALUES(updated_b
 	// The switch is saved first: if making or deleting the policies is cut off, the pass
 	// every minute finishes it. A closed browser tab does not cut it off.
 	ctx = context.WithoutCancel(ctx)
+	kind := customLogBuiltinPoliciesOn
+	if !req.Enabled {
+		kind = customLogBuiltinPoliciesOff
+	}
+	customLog(ctx, svc, kind, customLogDetails{"set_name": set.Name})
 	if req.Enabled {
 		err = customBuiltinEnsure(ctx, set, authorID)
 	} else {

@@ -337,7 +337,7 @@ func customGetGroupEndpoint(ctx context.Context, request interface{}, _ fleet.Se
 	return customGroupResponse{Group: detail}, nil
 }
 
-func customCreateGroupEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customCreateGroupEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customCreateGroupRequest)
 	// Groups decide which policies apply, so managing them needs the right to manage policies.
 	if err := customGroupsAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
@@ -353,6 +353,7 @@ func customCreateGroupEndpoint(ctx context.Context, request interface{}, _ fleet
 	}
 	id, _ := res.LastInsertId()
 	customGroupsLog(ctx, "group created", "group_id", id, "name", name)
+	customLog(ctx, svc, customLogGroupCreated, customLogDetails{"group_id": id, "group_name": name})
 	detail, err := customGroupsDetail(ctx, uint(id)) //nolint:gosec // auto-increment id, never negative
 	if err != nil {
 		return customGroupResponse{Err: err}, nil
@@ -360,7 +361,7 @@ func customCreateGroupEndpoint(ctx context.Context, request interface{}, _ fleet
 	return customGroupResponse{Group: detail}, nil
 }
 
-func customModifyGroupEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customModifyGroupEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customModifyGroupRequest)
 	if err := customGroupsAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
 		return customGroupResponse{Err: err}, nil
@@ -383,6 +384,9 @@ func customModifyGroupEndpoint(ctx context.Context, request interface{}, _ fleet
 		return customGroupResponse{Err: customGroupsNameError(ctx, err, name)}, nil
 	}
 	customGroupsLog(ctx, "group changed", "group_id", req.ID, "name", name)
+	if name != current.Name || description != current.Description {
+		customLog(ctx, svc, customLogGroupEdited, customLogDetails{"group_id": req.ID, "group_name": name, "old_name": current.Name})
+	}
 	detail, err := customGroupsDetail(ctx, req.ID)
 	if err != nil {
 		return customGroupResponse{Err: err}, nil
@@ -390,7 +394,7 @@ func customModifyGroupEndpoint(ctx context.Context, request interface{}, _ fleet
 	return customGroupResponse{Group: detail}, nil
 }
 
-func customDeleteGroupEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customDeleteGroupEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customGroupRequest)
 	if err := customGroupsAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
 		return customDeleteGroupResponse{Err: err}, nil
@@ -423,15 +427,17 @@ func customDeleteGroupEndpoint(ctx context.Context, request interface{}, _ fleet
 		return customDeleteGroupResponse{Err: ctxerr.Wrap(ctx, err, "delete custom group")}, nil
 	}
 	customGroupsLog(ctx, "group deleted", "group_id", req.ID, "name", group.Name)
+	customLog(ctx, svc, customLogGroupDeleted, customLogDetails{"group_id": req.ID, "group_name": group.Name})
 	return customDeleteGroupResponse{}, nil
 }
 
-func customSetGroupPoliciesEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetGroupPoliciesEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetGroupPoliciesRequest)
 	if err := customGroupsAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
 		return customGroupResponse{Err: err}, nil
 	}
-	if _, err := customGroupsGet(ctx, req.ID); err != nil {
+	group, err := customGroupsGet(ctx, req.ID)
+	if err != nil {
 		return customGroupResponse{Err: err}, nil
 	}
 	wanted := slices.Compact(slices.Sorted(slices.Values(req.PolicyIDs)))
@@ -453,7 +459,7 @@ func customSetGroupPoliciesEndpoint(ctx context.Context, request interface{}, _ 
 	if err := sqlx.SelectContext(ctx, customGroups.db, &before, `SELECT policy_id FROM custom_group_policies WHERE group_id = ?`, req.ID); err != nil {
 		return customGroupResponse{Err: ctxerr.Wrap(ctx, err, "select group policies")}, nil
 	}
-	err := common_mysql.WithTxx(ctx, customGroups.db, func(tx sqlx.ExtContext) error {
+	err = common_mysql.WithTxx(ctx, customGroups.db, func(tx sqlx.ExtContext) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM custom_group_policies WHERE group_id = ?`, req.ID); err != nil {
 			return err
 		}
@@ -471,6 +477,14 @@ func customSetGroupPoliciesEndpoint(ctx context.Context, request interface{}, _ 
 
 	if !slices.Equal(slices.Sorted(slices.Values(before)), wanted) {
 		customGroupsMarkChanged(ctx)
+		without := func(ids, others []uint) []uint {
+			return slices.DeleteFunc(slices.Clone(ids), func(id uint) bool { return slices.Contains(others, id) })
+		}
+		customLog(ctx, svc, customLogGroupPolicies, customLogDetails{
+			"group_id": group.ID, "group_name": group.Name,
+			"added":   customLogPolicyNames(ctx, customGroups.db, without(wanted, before)),
+			"removed": customLogPolicyNames(ctx, customGroups.db, without(before, wanted)),
+		})
 	}
 
 	detail, err := customGroupsDetail(ctx, req.ID)
@@ -480,12 +494,13 @@ func customSetGroupPoliciesEndpoint(ctx context.Context, request interface{}, _ 
 	return customGroupResponse{Group: detail}, nil
 }
 
-func customAddGroupHostsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customAddGroupHostsEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customAddGroupHostsRequest)
 	if err := customGroupsAuthorize(ctx, &fleet.Host{}, fleet.ActionList); err != nil {
 		return customGroupResponse{Err: err}, nil
 	}
-	if _, err := customGroupsGet(ctx, req.ID); err != nil {
+	group, err := customGroupsGet(ctx, req.ID)
+	if err != nil {
 		return customGroupResponse{Err: err}, nil
 	}
 	hostIDs := slices.Compact(slices.Sorted(slices.Values(req.HostIDs)))
@@ -504,12 +519,26 @@ func customAddGroupHostsEndpoint(ctx context.Context, request interface{}, _ fle
 		}
 		hosts = append(hosts, host)
 	}
+	var already []uint // only for the log entry
+	if err := sqlx.SelectContext(ctx, customGroups.db, &already, `SELECT host_id FROM custom_group_hosts WHERE group_id = ?`, req.ID); err != nil {
+		customGroupsLogError(ctx, "look up the devices of a group", err, "group_id", req.ID)
+	}
 	for _, host := range hosts {
 		if err := customGroupsSetHostGroup(ctx, host.ID, &req.ID); err != nil {
 			return customGroupResponse{Err: err}, nil
 		}
 	}
 	customGroupsLog(ctx, "hosts added to group", "group_id", req.ID, "host_ids", fmt.Sprint(hostIDs))
+	var movedIDs []uint
+	var names []string
+	for _, host := range hosts {
+		if !slices.Contains(already, host.ID) {
+			movedIDs, names = append(movedIDs, host.ID), append(names, customLogHostName(ctx, host))
+		}
+	}
+	if len(movedIDs) > 0 {
+		customLog(ctx, svc, customLogGroupJoined, customLogDetails{"group_id": group.ID, "group_name": group.Name, "host_ids": movedIDs, "host_names": names})
+	}
 	customGroupsMarkChanged(ctx)
 	for _, host := range hosts {
 		customGroupsRequestRefetch(ctx, host.ID)
@@ -541,7 +570,7 @@ func customGetHostGroupEndpoint(ctx context.Context, request interface{}, _ flee
 	return customHostGroupResponse{HostID: host.ID, Group: group}, nil
 }
 
-func customSetHostGroupEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetHostGroupEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetHostGroupRequest)
 	if err := customGroupsAuthorize(ctx, &fleet.Host{}, fleet.ActionList); err != nil {
 		return customHostGroupResponse{Err: err}, nil
@@ -562,6 +591,10 @@ func customSetHostGroupEndpoint(ctx context.Context, request interface{}, _ flee
 			return customHostGroupResponse{Err: err}, nil
 		}
 	}
+	before, err := customGroupsOfHost(ctx, host.ID)
+	if err != nil {
+		customGroupsLogError(ctx, "look up the group a device leaves", err, "host_id", host.ID) // only for the log entry
+	}
 	if err := customGroupsSetHostGroup(ctx, host.ID, groupID); err != nil {
 		return customHostGroupResponse{Err: err}, nil
 	}
@@ -572,6 +605,13 @@ func customSetHostGroupEndpoint(ctx context.Context, request interface{}, _ flee
 	group, err := customGroupsOfHost(ctx, host.ID)
 	if err != nil {
 		return customHostGroupResponse{Err: err}, nil
+	}
+	switch {
+	case group != nil && before != nil && group.ID == before.ID: // it was there already
+	case group != nil:
+		customLogHost(ctx, svc, customLogGroupJoined, host, customLogDetails{"group_id": group.ID, "group_name": group.Name})
+	case before != nil:
+		customLogHost(ctx, svc, customLogGroupLeft, host, customLogDetails{"group_id": before.ID, "group_name": before.Name})
 	}
 	return customHostGroupResponse{HostID: host.ID, Group: group}, nil
 }

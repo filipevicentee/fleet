@@ -331,7 +331,7 @@ func customGetHostNameEndpoint(ctx context.Context, request interface{}, _ fleet
 	return resp, nil
 }
 
-func customSetHostNameEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetHostNameEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetHostNameRequest)
 	host, err := customAuthorizeHost(ctx, req.ID, fleet.ActionWrite)
 	if err != nil {
@@ -341,8 +341,12 @@ func customSetHostNameEndpoint(ctx context.Context, request interface{}, _ fleet
 	if err != nil {
 		return customHostNameResponse{Err: err}, nil
 	}
+	old := customLogHostName(ctx, host)
 	if err := customHostNames.store.set(ctx, host.ID, name); err != nil {
 		return customHostNameResponse{Err: ctxerr.Wrap(ctx, err, "set custom host name")}, nil
+	}
+	if old != name {
+		customLogHost(ctx, svc, customLogDeviceRenamed, host, customLogDetails{"old_name": old, "new_name": name})
 	}
 	return customHostNameResponse{HostID: host.ID, DisplayName: name, OriginalName: host.DisplayName()}, nil
 }

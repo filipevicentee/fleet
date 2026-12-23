@@ -687,7 +687,7 @@ SELECT EXISTS (SELECT 1 FROM custom_script_runs WHERE host_id = ? AND script IN 
 	return pending, ctxerr.Wrap(ctx, err, "select pending BitLocker script")
 }
 
-func customRevealRecoveryKeyEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customRevealRecoveryKeyEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customRecoveryKeyRequest)
 	// Whoever may change the host AND may run scripts on it (which already gives access to
 	// the key): admins and maintainers. Both checks, so that no role with only one of the
@@ -712,6 +712,7 @@ func customRevealRecoveryKeyEndpoint(ctx context.Context, request interface{}, _
 	if err != nil {
 		return customRevealRecoveryKeyResponse{Err: err}, nil
 	}
+	customLogHost(ctx, svc, customLogRecoveryKeyShown, host, nil)
 	return customRevealRecoveryKeyResponse{HostID: host.ID, Keys: revealed}, nil
 }
 
@@ -766,7 +767,7 @@ func customRevealKeys(ctx context.Context, user *fleet.User, keys []customStored
 // customRunRecoveryKeyScriptEndpoint runs the built-in BitLocker script on a host: to
 // store its key ("Turn on BitLocker and store the key"), or to replace the key Fleet
 // holds with a new one ("Replace key").
-func customRunRecoveryKeyScriptEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customRunRecoveryKeyScriptEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customRunRecoveryKeyScriptRequest)
 	if err := customCoreAuthorize(ctx, &fleet.Host{}, fleet.ActionList); err != nil {
 		return customRunRecoveryKeyScriptResponse{Err: err}, nil
@@ -814,6 +815,7 @@ func customRunRecoveryKeyScriptEndpoint(ctx context.Context, request interface{}
 	if locked {
 		return customRunRecoveryKeyScriptResponse{Err: &fleet.ConflictError{Message: customLockedKeyMessage}}, nil
 	}
+	customLogHost(ctx, svc, customLogRecoveryKeyScript, host, customLogDetails{"replace": req.Replace})
 	return customRunRecoveryKeyScriptResponse{ExecutionID: run.ExecutionID}, nil
 }
 
@@ -875,7 +877,7 @@ ORDER BY s.id DESC LIMIT ?`, search, like, like, like, like, like, like, customA
 	return customListRecoveryKeyArchiveResponse{Keys: keys}, nil
 }
 
-func customRevealArchivedRecoveryKeyEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customRevealArchivedRecoveryKeyEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customArchivedRecoveryKeyRequest)
 	user, err := customArchiveAdmin(ctx)
 	if err != nil {
@@ -900,5 +902,6 @@ WHERE s.id = ? AND s.superseded_at IS NULL AND NOT EXISTS (SELECT 1 FROM hosts h
 	if err != nil {
 		return customRevealRecoveryKeyResponse{Err: err}, nil
 	}
+	customLog(ctx, svc, customLogArchivedKeyShown, customLogDetails{"host_id": keys[0].HostID, "host_display_name": name})
 	return customRevealRecoveryKeyResponse{HostID: keys[0].HostID, Keys: revealed}, nil
 }

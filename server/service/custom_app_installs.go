@@ -653,7 +653,7 @@ func (r customInstallAppResponse) Error() error { return r.Err }
 
 // customInstallAppEndpoint installs any app of the catalog on a device, also one that is
 // not offered to the device's group.
-func customInstallAppEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customInstallAppEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customInstallAppRequest)
 	user, err := customAppsAuthorize(ctx)
 	if err != nil {
@@ -676,6 +676,7 @@ func customInstallAppEndpoint(ctx context.Context, request interface{}, _ fleet.
 	if _, err := customAppQueueInstall(ctx, host, app, customAppInstallByAdmin, user.Email, user); err != nil {
 		return customInstallAppResponse{Err: err}, nil
 	}
+	customLogHost(ctx, svc, customLogAppInstall, host, customLogDetails{"app_id": app.ID, "app_name": app.Name})
 	return customInstallAppResponse{}, nil
 }
 

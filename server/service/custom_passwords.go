@@ -981,7 +981,7 @@ func customGetPasswordStatusEndpoint(ctx context.Context, request interface{}, _
 
 // customChangePasswordEndpoint queues the change. The device does it when it next talks
 // to Fleet: within seconds when it is online.
-func customChangePasswordEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customChangePasswordEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customChangePasswordRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customPasswordStatusResponse{Err: err}, nil }
 	host, user, err := customPasswordsAuthorize(ctx, req.ID)
@@ -1096,12 +1096,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, host.ID, username, forceChange, nonce, user.ID
 	}
 	customCoreLogInfo(ctx, "password change requested", "host_id", host.ID, "account", username,
 		"typed", typed, "force_change", forceChange, "sign_out", req.SignOut, "user_id", user.ID, "user_email", user.Email)
+	customLogHost(bg, svc, customLogPasswordChange, host, customLogDetails{"account": username})
 	return customPasswordStatus(ctx, host), nil
 }
 
 // customRevealPasswordEndpoint returns the new password, once the device has set it and
 // while it is still kept. The reading is recorded first; no record, no password.
-func customRevealPasswordEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customRevealPasswordEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customRevealPasswordRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customRevealPasswordResponse{Err: err}, nil }
 	host, user, err := customPasswordsAuthorize(ctx, req.ID)
@@ -1161,5 +1162,6 @@ UPDATE custom_password_changes SET views = views + 1, last_viewed_at = NOW(6), l
 	}
 	customCoreLogInfo(ctx, "new password shown", "host_id", host.ID, "account", kept.Username,
 		"change_id", req.ChangeID, "user_id", user.ID, "user_email", user.Email)
+	customLogHost(ctx, svc, customLogPasswordShown, host, customLogDetails{"account": kept.Username})
 	return customRevealPasswordResponse{Username: kept.Username, Password: secret.Password}, nil
 }

@@ -219,7 +219,7 @@ func customAutomationOverview(ctx context.Context) (*customAutomationResponse, e
 	return resp, nil
 }
 
-func customSetAutomationEnabledEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetAutomationEnabledEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetAutomationEnabledRequest)
 	if err := customCoreAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
 		return customAutomationResponse{Err: err}, nil
@@ -232,6 +232,11 @@ func customSetAutomationEnabledEndpoint(ctx context.Context, request interface{}
 		return customAutomationResponse{Err: err}, nil
 	}
 	customAutomationLog(ctx, "automatic script runs switched", "enabled", req.Enabled)
+	kind := customLogAutomationOn
+	if !req.Enabled {
+		kind = customLogAutomationOff
+	}
+	customLog(ctx, svc, kind, nil)
 	resp, err := customAutomationOverview(ctx)
 	if err != nil {
 		return customAutomationResponse{Err: err}, nil
@@ -239,7 +244,7 @@ func customSetAutomationEnabledEndpoint(ctx context.Context, request interface{}
 	return *resp, nil
 }
 
-func customSetPolicyAutomationEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customSetPolicyAutomationEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customSetPolicyAutomationRequest)
 	if err := customCoreAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
 		return customPolicyAutomationResponse{Err: err}, nil
@@ -302,6 +307,10 @@ ON DUPLICATE KEY UPDATE action = VALUES(action), script_windows = VALUES(script_
 	customAutomationLog(ctx, "policy automation changed", "policy_id", want.PolicyID, "action", want.Action,
 		"script_windows", want.ScriptWindows, "script_macos", want.ScriptMacOS, "attempts", want.Attempts,
 		"wait_minutes", want.WaitMinutes, "when_exhausted", want.WhenExhausted, "paused", want.Paused)
+	// Saving a policy in the console saves this too, changed or not.
+	if before.PolicyName = ""; before != want {
+		customLog(ctx, svc, customLogPolicyAutomation, customLogDetails{"policy_id": policy.ID, "policy_name": policy.Name, "action": want.Action, "paused": want.Paused})
+	}
 	return customPolicyAutomationResponse{Automation: &want}, nil
 }
 

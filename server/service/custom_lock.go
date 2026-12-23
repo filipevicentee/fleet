@@ -1368,7 +1368,7 @@ func customLockMutex(ctx context.Context, hostID uint) (func(), error) {
 
 // customLockHostEndpoint queues the lock. The device does it when it next talks to Fleet:
 // within seconds when it is online, whenever it comes back when it is not.
-func customLockHostEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customLockHostEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customLockHostRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customLockStatusResponse{Err: err}, nil }
 	host, user, err := customLockAdmin(ctx, req.ID)
@@ -1469,13 +1469,14 @@ UPDATE custom_locks SET canceled_at = NOW(6), canceled_by = ? WHERE nonce = ? AN
 	}
 	customCoreLogInfo(bg, "lock requested", "host_id", host.ID, "host_name", name, "user_id", user.ID, "user_email", user.Email,
 		"recovery_key_id", keyID)
+	customLogHost(bg, svc, customLogLock, host, nil)
 	return customLockStatus(ctx, host), nil
 }
 
 // customCancelLockEndpoint withdraws a lock the device has not picked up. Whether it has
 // is decided by one row (see customLockOnScriptFetch): if this succeeds, the device never
 // gets the script; if the device has it, this is refused.
-func customCancelLockEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customCancelLockEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customLockRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customLockStatusResponse{Err: err}, nil }
 	host, user, err := customLockAdmin(ctx, req.ID)
@@ -1507,5 +1508,6 @@ WHERE id = ? AND fetched_at IS NULL AND locked_at IS NULL AND canceled_at IS NUL
 		}
 	}
 	customCoreLogInfo(bg, "lock withdrawn", "host_id", host.ID, "user_id", user.ID, "user_email", user.Email)
+	customLogHost(bg, svc, customLogLockWithdrawn, host, nil)
 	return customLockStatus(ctx, host), nil
 }

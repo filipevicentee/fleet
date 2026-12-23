@@ -252,7 +252,7 @@ type customAddLinkAppRequest struct {
 }
 
 // customAddLinkAppEndpoint adds an app that has a download link and no file.
-func customAddLinkAppEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customAddLinkAppEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customAddLinkAppRequest)
 	user, err := customAppsAuthorize(ctx)
 	if err != nil {
@@ -298,11 +298,12 @@ func customAddLinkAppEndpoint(ctx context.Context, request interface{}, _ fleet.
 	}
 	app.HasFile = false
 	customCoreLogInfo(ctx, "app catalog: app added with a link", "app_id", app.ID, "name", app.Name, "signer", app.URLSigner, "user_email", user.Email)
+	customLog(ctx, svc, customLogAppAdded, customLogDetails{"app_id": app.ID, "app_name": app.Name, "platform": app.Platform, "version": app.Version})
 	return customAppResponse{App: app}, nil
 }
 
 // customDeleteAppFileEndpoint takes the file off an app that also has a link.
-func customDeleteAppFileEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customDeleteAppFileEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customAppRequest)
 	user, err := customAppsAuthorize(ctx)
 	if err != nil {
@@ -332,5 +333,6 @@ func customDeleteAppFileEndpoint(ctx context.Context, request interface{}, _ fle
 	customAppRemoveFile(ctx, old)
 	app.HasFile = false
 	customCoreLogInfo(ctx, "app catalog: file removed, the link stays", "app_id", app.ID, "name", app.Name, "user_email", user.Email)
+	customLog(ctx, svc, customLogAppFileDeleted, customLogDetails{"app_id": app.ID, "app_name": app.Name, "platform": app.Platform})
 	return customAppResponse{App: app}, nil
 }

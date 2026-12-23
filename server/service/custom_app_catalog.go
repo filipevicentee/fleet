@@ -683,7 +683,7 @@ type customEditAppRequest struct {
 	customAppSettings
 }
 
-func customEditAppEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customEditAppEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customEditAppRequest)
 	user, err := customAppsAuthorize(ctx)
 	if err != nil {
@@ -717,6 +717,7 @@ func customEditAppEndpoint(ctx context.Context, request interface{}, _ fleet.Ser
 	if err != nil {
 		return customAppResponse{Err: err}, nil
 	}
+	before := *app
 	switch {
 	case link == nil:
 	case *link == "" && app.StoredName == "":
@@ -743,10 +744,13 @@ func customEditAppEndpoint(ctx context.Context, request interface{}, _ fleet.Ser
 		}
 	}
 	customCoreLogInfo(ctx, "app catalog: app changed", "app_id", app.ID, "name", app.Name, "user_email", user.Email)
+	if changed := customLogAppChanges(&before, app); len(changed) > 0 {
+		customLog(ctx, svc, customLogAppEdited, customLogDetails{"app_id": app.ID, "app_name": app.Name, "platform": app.Platform, "changed": changed})
+	}
 	return customAppResponse{App: app}, nil
 }
 
-func customDeleteAppEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customDeleteAppEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customAppRequest)
 	user, err := customAppsAuthorize(ctx)
 	if err != nil {
@@ -775,6 +779,7 @@ func customDeleteAppEndpoint(ctx context.Context, request interface{}, _ fleet.S
 	}
 	customAppRemoveFile(ctx, app.StoredName)
 	customCoreLogInfo(ctx, "app catalog: app deleted", "app_id", app.ID, "name", app.Name, "user_email", user.Email)
+	customLog(ctx, svc, customLogAppDeleted, customLogDetails{"app_name": app.Name, "platform": app.Platform})
 	return customAppResponse{}, nil
 }
 
@@ -907,7 +912,7 @@ func (r *customUploadAppRequest) discard() {
 }
 
 // customUploadAppEndpoint adds an app, or (with an ID) puts a new file in an app's place.
-func customUploadAppEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customUploadAppEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customUploadAppRequest)
 	kept := false
 	defer func() {
@@ -1051,6 +1056,11 @@ func customUploadAppEndpoint(ctx context.Context, request interface{}, _ fleet.S
 	app.HasFile = true
 	customCoreLogInfo(ctx, "app catalog: file stored", "app_id", app.ID, "name", app.Name, "version", app.Version,
 		"sha256", app.SHA256, "size", app.Size, "signer", app.Signer, "replaced", oldStored != "", "user_email", user.Email)
+	kindOfLog := customLogAppAdded
+	if req.ID != 0 {
+		kindOfLog = customLogAppFileReplaced
+	}
+	customLog(ctx, svc, kindOfLog, customLogDetails{"app_id": app.ID, "app_name": app.Name, "platform": app.Platform, "version": app.Version})
 	return customAppResponse{App: app}, nil
 }
 

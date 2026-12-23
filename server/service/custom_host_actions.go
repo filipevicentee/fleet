@@ -157,5 +157,11 @@ func customRunHostActionEndpoint(ctx context.Context, request interface{}, svc f
 	}
 	customHostActions.logger.InfoContext(ctx, "custom host actions: "+req.Action+" requested",
 		"host_id", host.ID, "execution_id", result.ExecutionID)
+	customRecordHostActionRun(ctx, host, req.Action, result.ExecutionID)
+	kind := customLogRestart
+	if req.Action == "shutdown" {
+		kind = customLogShutdown
+	}
+	customLogHost(ctx, svc, kind, host, nil)
 	return customHostActionResponse{HostID: host.ID, Action: req.Action, ExecutionID: result.ExecutionID}, nil
 }

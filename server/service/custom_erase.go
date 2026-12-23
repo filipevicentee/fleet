@@ -1126,7 +1126,7 @@ func customEraseLock(ctx context.Context, hostID uint) (func(), error) {
 
 // customEraseHostEndpoint queues the erase. The device does it when it next talks to
 // Fleet: within seconds when it is online, whenever it comes back when it is not.
-func customEraseHostEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customEraseHostEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customEraseHostRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customEraseStatusResponse{Err: err}, nil }
 	host, user, err := customEraseAdmin(ctx, req.ID)
@@ -1217,13 +1217,14 @@ UPDATE custom_erases SET canceled_at = NOW(6), canceled_by = ? WHERE nonce = ? A
 		customCoreLogError(bg, "notify about erase request", err)
 	}
 	customCoreLogInfo(bg, "erase requested", "host_id", host.ID, "host_name", name, "user_id", user.ID, "user_email", user.Email)
+	customLogHost(bg, svc, customLogErase, host, nil)
 	return customEraseStatus(ctx, host), nil
 }
 
 // customCancelEraseEndpoint withdraws an erase the device has not picked up. Whether it
 // has is decided by one row (see customEraseOnScriptFetch): if this succeeds, the device
 // never gets the script; if the device has it, this is refused.
-func customCancelEraseEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customCancelEraseEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customEraseRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customEraseStatusResponse{Err: err}, nil }
 	host, user, err := customEraseAdmin(ctx, req.ID)
@@ -1261,6 +1262,7 @@ WHERE id = ? AND fetched_at IS NULL AND accepted_at IS NULL AND canceled_at IS N
 		}
 	}
 	customCoreLogInfo(bg, "erase withdrawn", "host_id", host.ID, "user_id", user.ID, "user_email", user.Email)
+	customLogHost(bg, svc, customLogEraseWithdrawn, host, nil)
 	return customEraseStatus(ctx, host), nil
 }
 
@@ -1269,7 +1271,7 @@ WHERE id = ? AND fetched_at IS NULL AND accepted_at IS NULL AND canceled_at IS N
 // is dealt with some other way). The marker next to its name goes, the open notification
 // is closed, and who did it is on record. Only for that one state: an erase that may
 // still be under way cannot be waved away.
-func customDismissEraseEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customDismissEraseEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customEraseRequest)
 	fail := func(err error) (fleet.Errorer, error) { return customEraseStatusResponse{Err: err}, nil }
 	host, user, err := customEraseAdmin(ctx, req.ID)
@@ -1319,5 +1321,6 @@ func customDismissEraseEndpoint(ctx context.Context, request interface{}, _ flee
 		customCoreLogError(bg, "record that an erase was dismissed", err, "host_id", host.ID)
 	}
 	customCoreLogInfo(bg, "erase that did not go through was dismissed", "host_id", host.ID, "user_id", user.ID, "user_email", user.Email)
+	customLogHost(bg, svc, customLogEraseDismissed, host, nil)
 	return customEraseStatus(ctx, host), nil
 }

@@ -895,6 +895,35 @@ Custom endpoints:
 - `POST /api/latest/fleet/custom/hosts/{id}/lock` `{confirm}` → queues the lock; `confirm` must be the device's name (global admins; 409 while one is live or an erase is on its way)
 - `POST /api/latest/fleet/custom/hosts/{id}/lock/cancel` → withdraws a lock the device has not picked up; 409 "Too late" once it has (global admins)
 
+## Feature: logs (our own actions in Fleet's activity feed)
+
+What people do through our `/custom/...` endpoints is written to Fleet's own activity feed
+(`GET /api/latest/fleet/activities`), next to Fleet's own entries. fleet-console shows the
+whole feed as its Logs page (`src/pages/logs/logEntries.ts` there has the sentence for every
+kind: a new kind needs one there as well).
+
+`server/service/custom_logs.go`: the kinds (constants `customLog...`; none may be the name
+of one of Fleet's own, `TestCustomLogKindsAreOurs`) and the helpers. One call per endpoint,
+right before its answer. Rules:
+
+- **Only what signed-in people do.** What Fleet does by itself (a failing policy's script)
+  and what a device's user does (an install from the App catalog) stays under Alerts.
+- **After the action, and never in its way**: a failed entry is logged by the server and
+  the action still counts. Not cut off by a dropped connection.
+- **No entry when nothing changed** (the same name saved again, a device already in the group),
+  where the console can ask for it; a switch set again to what it was by a direct API call is one.
+- **No secret, ever**: not a password, recovery key, enroll secret or token. Looking at a
+  key is an entry, the key is not in it.
+- Devices are named as they are called today (the overlay for `host_display_name`).
+- The entries are in the feed only, not on a device's own activity list in Fleet's dashboard.
+
+| File | Hook | Purpose |
+|------|------|---------|
+| `server/service/hosts.go` (`putHostDeviceMappingEndpoint`) | `customLogUsedBySetting(ctx, svc, req.ID, req.Source, req.Email) // CUSTOM: logs` | Setting the "Used by" email goes through Fleet's endpoint, which writes no entry itself |
+
+Tests: `custom_logs_mysql_test.go`. No table, no endpoint. Fleet's own clean-up of old
+activities (Settings, Advanced) removes ours with the rest.
+
 ## Feature: hostactions (Restart and Shut down in the host's Actions dropdown)
 
 Two entries in the host page's Actions dropdown, right after Fleet's "Run script" and only
@@ -919,7 +948,10 @@ Our files:
 | same file | `{/* CUSTOM: hostactions */}` + `<HostQuickActions host={summaryData} deviceUser={deviceUser} />` (after `<HostGroupPicker`) | Holds the confirmation dialog |
 
 Custom API endpoint: `POST /api/latest/fleet/custom/hosts/{id}/actions/{restart|shutdown}`
-(needs the right to run scripts on the host: admin, maintainer). No custom table.
+(needs the right to run scripts on the host: admin, maintainer). No custom table of its own;
+since 2026-12-23 each run gets a row in `custom_script_runs` too
+(`customRecordHostActionRun`, `builtin:restart` / `builtin:shutdown`), so that the lists of
+runs show "Restart" instead of a script without a name. Its result raises no alert.
 
 Further actions (lock, reset, change password) belong in this feature; the dropdown and
 header hooks above already cover them.

@@ -53,7 +53,7 @@ func (r customUsedByResponse) Error() error { return r.Err }
 
 // customDeleteUsedByEndpoint asks for what Fleet asks to set the email: the right to
 // change this host.
-func customDeleteUsedByEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customDeleteUsedByEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customUsedByRequest)
 	ds, az := customUsedBy.ds, customUsedBy.authz
 	if ds == nil || az == nil {
@@ -82,6 +82,7 @@ func customDeleteUsedByEndpoint(ctx context.Context, request interface{}, _ flee
 		keyvals = append(keyvals, "user_id", vc.User.ID, "user_email", vc.User.Email)
 	}
 	customUsedBy.logger.InfoContext(ctx, "custom used by: email removed", keyvals...)
+	customLogHost(ctx, svc, customLogUsedByRemoved, host, nil)
 
 	mappings, err := ds.ListHostDeviceMapping(ctx, host.ID)
 	if err != nil {

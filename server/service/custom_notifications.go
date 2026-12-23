@@ -467,7 +467,7 @@ func customNotificationsOpenCount(ctx context.Context) (uint, error) {
 	return open, ctxerr.Wrap(ctx, err, "count open custom notifications")
 }
 
-func customDoneNotificationEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
+func customDoneNotificationEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*customDoneNotificationRequest)
 	// Same right as setting up what produces them: managing policies (admins and maintainers).
 	if err := customCoreAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
@@ -477,19 +477,26 @@ func customDoneNotificationEndpoint(ctx context.Context, request interface{}, _ 
 	if !ok || vc.User == nil {
 		return customDoneNotificationResponse{Err: fleet.ErrNoContext}, nil
 	}
-	var kind string
-	if err := sqlx.GetContext(ctx, customCore.db, &kind, `SELECT type FROM custom_notifications WHERE id = ?`, req.ID); err != nil {
+	var entry struct {
+		Kind     string `db:"type"`
+		HostID   uint   `db:"host_id"`
+		HostName string `db:"host_name"`
+	}
+	if err := sqlx.GetContext(ctx, customCore.db, &entry, `SELECT type, host_id, host_name FROM custom_notifications WHERE id = ?`, req.ID); err != nil {
 		return customDoneNotificationResponse{Err: customNotificationNotFound{}}, nil //nolint:nilerr // not found, or unreadable: nothing to mark
 	}
-	if !customNotificationNeedsAttention(kind) {
+	if !customNotificationNeedsAttention(entry.Kind) {
 		return customDoneNotificationResponse{Err: fleet.NewInvalidArgumentError("id", "this entry is a record, there is nothing to mark as done")}, nil
 	}
 	// The open key goes, so a new entry can be opened if the problem is reported again.
-	_, err := customCore.db.ExecContext(ctx, `
+	res, err := customCore.db.ExecContext(ctx, `
 UPDATE custom_notifications SET closed_at = NOW(6), closed_by = ?, open_key = NULL WHERE id = ? AND closed_at IS NULL`,
 		vc.User.Email, req.ID)
 	if err != nil {
 		return customDoneNotificationResponse{Err: ctxerr.Wrap(ctx, err, "mark custom notification as done")}, nil
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		customLog(ctx, svc, customLogAlertDone, customLogDetails{"alert_type": entry.Kind, "host_id": entry.HostID, "host_display_name": entry.HostName})
 	}
 	return customDoneNotificationResponse{}, nil
 }
