@@ -10,7 +10,7 @@ file (`C:\Program Files\Orbit\identifier`), which Indie Services signs in with.
 fleet-console → Settings → Enroll shows the command with the enroll secret filled in (the
 secret decides the group). Run it in WSL, in this folder, with Docker running:
 
-    ./build/fleetctl package --type=msi --enable-scripts --disable-updates \
+    ./build/fleetctl package --type=msi --enable-scripts \
       --fleet-url=https://<fleet server> --enroll-secret=<key> \
       --fleet-certificate=<root CA .pem, needed for the lab> \
       --outfile <where the installer goes>
@@ -19,9 +19,11 @@ secret decides the group). Run it in WSL, in this folder, with Docker running:
   Fleet's tray icon goes.
 - Upload the new `.msi` under Settings → Agent protection as well. Otherwise a device whose
   agent was removed gets the old one back, with Fleet's tray app.
-- `--disable-updates` was needed for our own build of Fleet Desktop (below). Without a tray
-  app nothing needs it any more: leaving it out lets the agent keep itself up to date. The
-  user's decision, open.
+- The agent keeps itself up to date (since 2026-12-23): every 15 minutes it asks Fleet's own
+  update server (`https://updates.fleetdm.com`, so devices must be able to reach it) for a
+  newer agent and osquery. Installers were built with `--disable-updates` before, which our
+  own build of Fleet Desktop (below) needed. The switch is in the installer, so a device that
+  has such an agent only starts updating once the new installer has been run over it.
 
 Everything below is about our own build of Fleet Desktop, which Windows installers no longer
 carry. Macs still get Fleet's own tray app until Indie Services runs there.

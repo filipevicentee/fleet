@@ -240,7 +240,8 @@ type customApp struct {
 	customAppVersionFields
 	// HasFile says whether an installer file is kept on the Fleet server for the app.
 	HasFile bool `json:"has_file" db:"-"`
-	// GroupIDs are the groups the app is offered to when AllGroups is off.
+	// GroupIDs are the groups the app is offered to when AllGroups is off, with
+	// customNoGroupID for the devices in no group.
 	GroupIDs []uint `json:"group_ids" db:"-"`
 }
 
@@ -322,7 +323,8 @@ func customAppsLoadGroups(ctx context.Context, apps []*customApp) error {
 	}
 	// Only groups that still exist: a deleted group is not offered anything.
 	err := sqlx.SelectContext(ctx, customCore.db, &rows, `
-SELECT ag.app_id, ag.group_id FROM custom_app_groups ag JOIN custom_groups g ON g.id = ag.group_id ORDER BY g.name`)
+SELECT ag.app_id, ag.group_id FROM custom_app_groups ag LEFT JOIN custom_groups g ON g.id = ag.group_id
+WHERE g.id IS NOT NULL OR ag.group_id = ? ORDER BY g.name`, customNoGroupID)
 	if err != nil {
 		return ctxerr.Wrap(ctx, err, "select app groups")
 	}
@@ -352,13 +354,31 @@ func customAppsList(ctx context.Context) ([]*customApp, error) {
 	return apps, customAppsLoadGroups(ctx, apps)
 }
 
-// customAppOfferedTo says whether the app is on the list of a device of that platform
-// in that group (0: in no group).
+// customAppsOnlyForGroup names the apps that are offered to this group and to nobody else.
+func customAppsOnlyForGroup(ctx context.Context, groupID uint) ([]string, error) {
+	if !customCoreReady.Load() {
+		return nil, nil // the App catalog did not start: there are no apps to look at
+	}
+	apps, err := customAppsList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, app := range apps {
+		if !app.AllGroups && len(app.GroupIDs) == 1 && app.GroupIDs[0] == groupID {
+			names = append(names, app.Name)
+		}
+	}
+	return names, nil
+}
+
+// offeredTo says whether the app is on the list of a device of that platform in that group
+// (customNoGroupID: in no group).
 func (a *customApp) offeredTo(platform string, groupID uint) bool {
 	if a.Platform != platform {
 		return false
 	}
-	return a.AllGroups || (groupID != 0 && slices.Contains(a.GroupIDs, groupID))
+	return a.AllGroups || slices.Contains(a.GroupIDs, groupID)
 }
 
 // canBeInstalled says whether there is anything to install the app from.
@@ -591,21 +611,21 @@ func (s customAppSettings) apply(ctx context.Context, app *customApp) error {
 	case app.Kind == customAppKindPKG && app.InstallArgs != "":
 		invalid.Append("install_args", "A .pkg takes no install options")
 	}
-	if len(app.GroupIDs) > 0 {
+	if groupIDs := slices.DeleteFunc(slices.Clone(app.GroupIDs), func(id uint) bool { return id == customNoGroupID }); len(groupIDs) > 0 {
 		var known []uint
-		query, args, err := sqlx.In(`SELECT id FROM custom_groups WHERE id IN (?)`, app.GroupIDs)
+		query, args, err := sqlx.In(`SELECT id FROM custom_groups WHERE id IN (?)`, groupIDs)
 		if err != nil {
 			return ctxerr.Wrap(ctx, err, "build groups query")
 		}
 		if err := sqlx.SelectContext(ctx, customCore.db, &known, query, args...); err != nil {
 			return ctxerr.Wrap(ctx, err, "select groups")
 		}
-		if len(known) != len(app.GroupIDs) {
+		if len(known) != len(groupIDs) {
 			invalid.Append("group_ids", "One of the groups no longer exists")
 		}
 	}
 	if !app.AllGroups && len(app.GroupIDs) == 0 {
-		invalid.Append("group_ids", "Tick at least one group, or offer the app to all groups")
+		invalid.Append("group_ids", "Pick at least one group, or offer the app to every device")
 	}
 	if invalid.HasErrors() {
 		return invalid

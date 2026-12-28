@@ -115,6 +115,7 @@ func TestCustomGroupRoutesRegistered(t *testing.T) {
 		"PATCH /fleet/custom/groups/{id:[0-9]+}",
 		"DELETE /fleet/custom/groups/{id:[0-9]+}",
 		"PUT /fleet/custom/groups/{id:[0-9]+}/policies",
+		"PUT /fleet/custom/policies/{id:[0-9]+}/groups",
 		"POST /fleet/custom/groups/{id:[0-9]+}/hosts",
 		"GET /fleet/custom/hosts/{id:[0-9]+}/group",
 		"PUT /fleet/custom/hosts/{id:[0-9]+}/group",

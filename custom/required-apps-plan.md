@@ -35,7 +35,8 @@ missing. Meant for our Flutter tray app first, works for any app (Slack, Chrome.
 tray app at all (otherwise there are two icons).
 
 - Build installers without `--fleet-desktop` and without `CUSTOM_FLEET_DESKTOP=...`.
-  Keep `--enable-scripts`, `--fleet-certificate` (lab), `--disable-updates` for now.
+  Keep `--enable-scripts` and `--fleet-certificate` (lab). No `--disable-updates` since
+  2026-12-23: the agent updates itself.
 - Check (read the agent code, no build needed): the device token file (`identifier`)
   is still written without Fleet Desktop. I checked on 2026-12-21: it is, `orbit.go`
   creates it unconditionally.
@@ -45,8 +46,8 @@ tray app at all (otherwise there are two icons).
   if the user wants).
 - Remind the user: after building, upload the new `.msi` under Settings → Agent
   protection, so uninstall protection puts back the version without Fleet Desktop.
-- Not now: removing our Go tray hooks (`trayapp`) and dropping `--disable-updates`.
-  Both are for later, once the Flutter app is on devices.
+- Not now: removing our Go tray hooks (`trayapp`).
+  That is for later, once the Flutter app is on devices.
 
 ## Not verified / for the user
 

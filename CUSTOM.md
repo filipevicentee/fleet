@@ -920,9 +920,24 @@ right before its answer. Rules:
 | File | Hook | Purpose |
 |------|------|---------|
 | `server/service/hosts.go` (`putHostDeviceMappingEndpoint`) | `customLogUsedBySetting(ctx, svc, req.ID, req.Source, req.Email) // CUSTOM: logs` | Setting the "Used by" email goes through Fleet's endpoint, which writes no entry itself |
+| `server/service/activities.go` (`cancelHostUpcomingActivityEndpoint`) | `err := customCancelHostActivity(ctx, svc, req.HostID, req.ActivityID) // CUSTOM: logs` | Who had asked for a run that is canceled (below) |
 
-Tests: `custom_logs_mysql_test.go`. No table, no endpoint. Fleet's own clean-up of old
-activities (Settings, Advanced) removes ours with the rest.
+### Who had asked for a canceled run
+
+Fleet writes "ran" only when a script has finished; of a canceled run it keeps the script's
+name and who canceled it. `server/service/custom_canceled_runs.go` reads the run right before
+Fleet's own cancel (which stays as it is, also when our note fails), ties it to the entry
+Fleet then writes, and the activity overlay adds it to that entry when it is listed:
+`details.started = {execution_id, name, email, by_fleet, policy_name, logged, at}`. `logged`
+means the feed has an entry of the asking already (a run on several devices, a restart). The
+console makes the second line of Logs from it ("Asked the device to run ...", kind
+`requested_script_run`, which exists only in the console) and names the person on the
+device's page. When Fleet's clean-up has deleted the entry, the next cancel deletes our note. Runs canceled before this was in the server have no `started`.
+
+Custom table: `custom_canceled_runs (activity_id, host_id, execution_id, script_name, started_by_name, started_by_email, by_fleet, policy_name, logged, asked_at)`.
+
+Tests: `custom_logs_mysql_test.go`, `custom_canceled_runs_mysql_test.go` (once through
+Fleet's own services). No endpoint. Fleet's own clean-up of old activities (Settings, Advanced) removes ours with the rest.
 
 ## Feature: hostactions (Restart and Shut down in the host's Actions dropdown)
 
@@ -992,17 +1007,28 @@ Test: `frontend/custom/hostsTable/hostColumns.tests.ts`.
 
 ## Feature: groups (device groups with their own policies)
 
-A host is in at most one group (assigned by hand). A policy assigned to one or more groups
-applies only to the hosts in those groups; a policy with no group applies to every host. The
-policy's own platform setting still applies, so one group can hold Macs and PCs. Built on our
-own tables: Fleet's label targeting for policies (Premium) is NOT switched on.
+A host is in at most one group (assigned by hand). Which hosts a policy is for (and, by the
+same rule, which an app of the App catalog is offered to):
+
+- nothing picked: every host, in a group or not;
+- otherwise the hosts of the picked groups. "Devices with no group" is one of the choices,
+  kept as **group 0** (`customNoGroupID`; real IDs start at 1) in `custom_group_policies` and
+  `custom_app_groups`. It has no page, no name of its own to change and cannot be deleted.
+  A group made later is not picked by itself.
+
+The rule is written down twice, as SQL: `customGroupPolicyScopeSQL` (datastore, for the two
+hooks) and `customGroupsPolicyAppliesSQL` (service: the clean-up of stored results, "Check not
+answering"). The policy's own platform setting still applies, so one group can hold Macs and
+PCs. Built on our own tables: Fleet's label targeting for policies (Premium) is NOT switched on.
+Fleet's own dashboard (`frontend/custom/Groups`, no longer changed) does not know group 0: it
+shows "All devices" for a policy that is only for devices with no group.
 
 Our files:
 
 - `server/service/custom_groups.go` — tables, endpoints, clean-up of stored policy results
 - `server/datastore/mysql/custom_groups.go` — the SQL our hooks add (policy scope, `group:` search)
 - `server/fleet/custom.go` — `CustomGroupsReady` switch (off until all three tables exist)
-- `server/service/custom_groups_test.go`, `custom_groups_mysql_test.go`, `server/datastore/mysql/custom_groups_test.go` — tests
+- `server/service/custom_groups_test.go`, `custom_groups_mysql_test.go`, `custom_groups_none_mysql_test.go`, `server/datastore/mysql/custom_groups_test.go` — tests
 - `frontend/custom/Groups/` — Groups page, cells/columns, host header group + dialog, Actions-dropdown helpers, API client, styles, Jest tests, `testHandlers.ts` (see the test-setup hook)
 
 Hooks in upstream files:
@@ -1041,7 +1067,7 @@ Custom tables:
 
 - `custom_groups (id, name UNIQUE, description, created_at, updated_at)`
 - `custom_group_hosts (host_id PK, group_id, updated_at)` — one group per host
-- `custom_group_policies (policy_id, group_id, created_at)` — PK on both
+- `custom_group_policies (policy_id, group_id, created_at)` — PK on both; group 0 = devices with no group
 - `custom_group_state (id, version, swept_version, changed_at)` — one row: when assignments last changed, and whether the clean-up of stored policy results has run since (it runs 15 minutes after the last change)
 - `custom_group_enroll_secrets (group_id PK, secret_sha256 UNIQUE, updated_at)` — the enroll secret that puts new devices in a group. Holds the SHA-256 of the secret, never the secret; the link follows the secret's value, so editing or deleting the secret in Fleet ends it
 
@@ -1052,8 +1078,9 @@ and only after the assignments have settled.
 Custom API endpoints (read: anyone who can list hosts; write: admin, maintainer):
 
 - `GET /api/latest/fleet/custom/groups`, `POST .../groups` `{name, description}`
-- `GET|PATCH|DELETE .../groups/{id}` (delete is refused with 409 while the group has policies)
+- `GET|PATCH|DELETE .../groups/{id}` (delete is refused with 409 while the group has policies, or while a catalog app is offered to it alone)
 - `PUT .../groups/{id}/policies` `{policy_ids}` (replaces the set)
+- `PUT .../custom/policies/{id}/groups` `{group_ids}` (replaces the set, may hold 0; empty = every device). In one step on purpose: group by group, the policy would for a moment be for every device
 - `POST .../groups/{id}/hosts` `{host_ids}` (adds or moves hosts)
 - `GET|PUT .../custom/hosts/{id}/group` `{group_id}` (`null` = no group)
 - `GET .../groups/assignments` → `{host_groups, policy_groups}` for the columns
@@ -1307,8 +1334,9 @@ Rules:
     The last source cannot be taken away: clearing the link needs a file, "Remove file"
     needs a link. Changing or clearing a link calls off the app's waiting installs.
   - A file missing on the disk: an app with a link is installed from the link alone.
-- An app is offered to every device of its platform ("all groups", also devices in no
-  group) or only to the ticked groups. IT can install any app on any device of the
+- An app is offered to every device of its platform (`all_groups`, also devices in no
+  group) or only to the picked groups, group 0 being the devices in no group (see
+  "groups"). The console has one picker for both: nothing picked = every device. IT can install any app on any device of the
   right platform (from an "App requested" entry), whatever its groups.
 - An install is one of our built-in scripts (`builtin:install-app`,
   `builtin:install-app-mac`), run by Fleet's agent as SYSTEM / root, listed under

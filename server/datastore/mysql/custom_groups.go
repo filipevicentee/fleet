@@ -13,12 +13,13 @@ import (
 // customGroupSearchPrefix starts a host search that filters by group instead of by text.
 const customGroupSearchPrefix = "group:"
 
-// customGroupPolicyScopeSQL keeps a policy in scope when it is assigned to no group, or to
-// the group the host is in. It needs the policies table aliased to `p`, and takes the host
-// id as its one parameter.
+// customGroupPolicyScopeSQL keeps a policy in scope when nothing was picked for it (it then
+// applies to every host), or when the host's group was. Group 0 stands for the hosts that
+// are in no group. It needs the policies table aliased to `p`, and takes the host id as its
+// one parameter. The same rule is in customGroupsPolicyAppliesSQL (server/service).
 const customGroupPolicyScopeSQL = ` AND (NOT EXISTS (SELECT 1 FROM custom_group_policies cgp WHERE cgp.policy_id = p.id)` +
-	` OR EXISTS (SELECT 1 FROM custom_group_policies cgp JOIN custom_group_hosts cgh ON cgh.group_id = cgp.group_id` +
-	` WHERE cgp.policy_id = p.id AND cgh.host_id = ?))`
+	` OR EXISTS (SELECT 1 FROM custom_group_policies cgp WHERE cgp.policy_id = p.id AND cgp.group_id = COALESCE((` +
+	`SELECT cg.id FROM custom_group_hosts cgh JOIN custom_groups cg ON cg.id = cgh.group_id WHERE cgh.host_id = ?), 0)))`
 
 // customGroupPolicyScope is hooked into the two queries that decide which policies apply
 // to a host: policyQueriesForHostInScope (the policies a host is sent, and the results

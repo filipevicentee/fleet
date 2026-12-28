@@ -740,11 +740,8 @@ WHERE n.open_key IS NOT NULL AND (h.id IS NULL OR (n.policy_id IS NOT NULL AND p
 func customAutomationNoAnswer(ctx context.Context) error {
 	scope := ``
 	if fleet.CustomGroupsReady.Load() {
-		// A policy with groups applies only to the devices in them (see custom_groups.go).
 		scope = `
-  AND (NOT EXISTS (SELECT 1 FROM custom_group_policies gp WHERE gp.policy_id = p.id)
-       OR EXISTS (SELECT 1 FROM custom_group_policies gp JOIN custom_group_hosts gh ON gh.group_id = gp.group_id
-                  WHERE gp.policy_id = p.id AND gh.host_id = h.id))`
+  AND ` + customGroupsPolicyAppliesSQL("p.id", "h.id")
 	}
 	type pair struct {
 		PolicyID uint `db:"policy_id"`

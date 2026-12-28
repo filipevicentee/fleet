@@ -50,8 +50,7 @@ func customAppsRequiredSweep(ctx context.Context) error {
 	// offered to the device.
 	if err := customAppInstallsWithdraw(ctx, `i.source = ? AND NOT EXISTS (
   SELECT 1 FROM custom_apps a WHERE a.id = i.app_id AND a.required = 1 AND (a.all_groups = 1 OR EXISTS (
-    SELECT 1 FROM custom_app_groups ag JOIN custom_group_hosts gh ON gh.group_id = ag.group_id
-    WHERE ag.app_id = a.id AND gh.host_id = i.host_id)))`, customAppInstallByRequired); err != nil {
+    SELECT 1 FROM custom_app_groups ag WHERE ag.app_id = a.id AND ag.group_id = `+customGroupsOfHostSQL("i.host_id")+`)))`, customAppInstallByRequired); err != nil {
 		return err
 	}
 	apps, err := customAppsList(ctx)

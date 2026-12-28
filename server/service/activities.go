@@ -137,7 +137,7 @@ func (r cancelHostUpcomingActivityResponse) Status() int  { return http.StatusNo
 
 func cancelHostUpcomingActivityEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
 	req := request.(*cancelHostUpcomingActivityRequest)
-	err := svc.CancelHostUpcomingActivity(ctx, req.HostID, req.ActivityID)
+	err := customCancelHostActivity(ctx, svc, req.HostID, req.ActivityID) // CUSTOM: logs
 	if err != nil {
 		return cancelHostUpcomingActivityResponse{Err: err}, nil
 	}

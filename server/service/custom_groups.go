@@ -31,6 +31,7 @@ import (
 	"github.com/fleetdm/fleet/v4/server/fleet"
 	eu "github.com/fleetdm/fleet/v4/server/platform/endpointer"
 	common_mysql "github.com/fleetdm/fleet/v4/server/platform/mysql"
+	"github.com/fleetdm/fleet/v4/server/ptr"
 	mysql_driver "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 )
@@ -150,6 +151,27 @@ CREATE TABLE IF NOT EXISTS custom_group_state (
 	return nil
 }
 
+// customNoGroupID stands for the devices that are in no group, where a policy or an app says
+// which devices it is for (custom_group_policies, custom_app_groups). Group IDs start at 1.
+// Nothing picked at all means every device, in a group or not.
+const (
+	customNoGroupID   uint = 0
+	customNoGroupName      = "Devices with no group"
+)
+
+// customGroupsOfHostSQL is the group a host is in, or customNoGroupID. host is a column. A
+// row left behind by a deleted group does not count.
+func customGroupsOfHostSQL(host string) string {
+	return `COALESCE((SELECT hg.id FROM custom_group_hosts hgh JOIN custom_groups hg ON hg.id = hgh.group_id WHERE hgh.host_id = ` + host + `), 0)`
+}
+
+// customGroupsPolicyAppliesSQL says whether a policy is for a host, both given as columns:
+// the same rule as customGroupPolicyScopeSQL (server/datastore/mysql/custom_groups.go).
+func customGroupsPolicyAppliesSQL(policy, host string) string {
+	return `(NOT EXISTS (SELECT 1 FROM custom_group_policies gp WHERE gp.policy_id = ` + policy + `)
+  OR EXISTS (SELECT 1 FROM custom_group_policies gp WHERE gp.policy_id = ` + policy + ` AND gp.group_id = ` + customGroupsOfHostSQL(host) + `))`
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 // Types
 ////////////////////////////////////////////////////////////////////////////////
@@ -208,6 +230,7 @@ func attachCustomGroupRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	ue.DELETE("/api/_version_/fleet/custom/groups/{id:[0-9]+}", customDeleteGroupEndpoint, customGroupRequest{})
 	ue.PUT("/api/_version_/fleet/custom/groups/{id:[0-9]+}/policies", customSetGroupPoliciesEndpoint, customSetGroupPoliciesRequest{})
 	ue.POST("/api/_version_/fleet/custom/groups/{id:[0-9]+}/hosts", customAddGroupHostsEndpoint, customAddGroupHostsRequest{})
+	ue.PUT("/api/_version_/fleet/custom/policies/{id:[0-9]+}/groups", customSetPolicyGroupsEndpoint, customSetPolicyGroupsRequest{})
 	ue.GET("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/group", customGetHostGroupEndpoint, customGroupRequest{})
 	ue.PUT("/api/_version_/fleet/custom/hosts/{id:[0-9]+}/group", customSetHostGroupEndpoint, customSetHostGroupRequest{})
 	attachCustomGroupEnrollSecretRoutes(ue)
@@ -232,6 +255,20 @@ type customSetGroupPoliciesRequest struct {
 	ID        uint   `url:"id"`
 	PolicyIDs []uint `json:"policy_ids"`
 }
+
+type customSetPolicyGroupsRequest struct {
+	ID uint `url:"id"`
+	// GroupIDs may hold customNoGroupID. Empty: the policy applies to every device.
+	GroupIDs []uint `json:"group_ids"`
+}
+
+type customPolicyGroupsResponse struct {
+	PolicyID uint   `json:"policy_id,omitempty"`
+	GroupIDs []uint `json:"group_ids"`
+	Err      error  `json:"error,omitempty"`
+}
+
+func (r customPolicyGroupsResponse) Error() error { return r.Err }
 
 type customAddGroupHostsRequest struct {
 	ID      uint   `url:"id"`
@@ -261,7 +298,8 @@ func (r customGroupResponse) Error() error { return r.Err }
 type customGroupAssignmentsResponse struct {
 	// HostGroups maps a host ID to its group ID.
 	HostGroups map[uint]uint `json:"host_groups"`
-	// PolicyGroups maps a policy ID to the IDs of its groups. A policy that is absent applies to every host.
+	// PolicyGroups maps a policy ID to the IDs of its groups, with customNoGroupID for the hosts
+	// in no group. A policy that is absent applies to every host.
 	PolicyGroups map[uint][]uint `json:"policy_groups"`
 	Err          error           `json:"error,omitempty"`
 }
@@ -410,6 +448,17 @@ func customDeleteGroupEndpoint(ctx context.Context, request interface{}, svc fle
 			Message: fmt.Sprintf("%q still has %d policies. Remove them from the group first.", group.Name, group.PolicyCount),
 		}}, nil
 	}
+	// An app offered to this group alone would be offered to nobody, which nothing on the
+	// app's page could say: there, no group picked means every device.
+	apps, err := customAppsOnlyForGroup(ctx, req.ID)
+	if err != nil {
+		return customDeleteGroupResponse{Err: err}, nil
+	}
+	if len(apps) > 0 {
+		return customDeleteGroupResponse{Err: &fleet.ConflictError{
+			Message: fmt.Sprintf("%q is the only group these apps are offered to: %s. Change that in the App catalog first.", group.Name, strings.Join(apps, ", ")),
+		}}, nil
+	}
 	err = common_mysql.WithTxx(ctx, customGroups.db, func(tx sqlx.ExtContext) error {
 		for _, stmt := range []string{
 			`DELETE FROM custom_group_hosts WHERE group_id = ?`,
@@ -492,6 +541,65 @@ func customSetGroupPoliciesEndpoint(ctx context.Context, request interface{}, sv
 		return customGroupResponse{Err: err}, nil
 	}
 	return customGroupResponse{Group: detail}, nil
+}
+
+// customSetPolicyGroupsEndpoint sets everything a policy is for in one step. Going group by
+// group would leave the policy with no group in between, and so apply it to every device.
+func customSetPolicyGroupsEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
+	req := request.(*customSetPolicyGroupsRequest)
+	if err := customGroupsAuthorize(ctx, &fleet.Policy{}, fleet.ActionWrite); err != nil {
+		return customPolicyGroupsResponse{Err: err}, nil
+	}
+	policies, err := customGroups.ds.PoliciesByID(ctx, []uint{req.ID})
+	if err != nil {
+		return customPolicyGroupsResponse{Err: ctxerr.Wrap(ctx, err, "get policy")}, nil
+	}
+	policy := policies[req.ID]
+	if policy == nil || policy.TeamID != nil {
+		return customPolicyGroupsResponse{Err: fleet.NewInvalidArgumentError("id", "this policy belongs to a fleet or does not exist")}, nil
+	}
+	groups, err := customGroupsList(ctx)
+	if err != nil {
+		return customPolicyGroupsResponse{Err: err}, nil
+	}
+	wanted := slices.Compact(slices.Sorted(slices.Values(req.GroupIDs)))
+	names := make([]string, 0, len(wanted)) // for the log entry
+	if slices.Contains(wanted, customNoGroupID) {
+		names = append(names, customNoGroupName)
+	}
+	for _, g := range groups {
+		if slices.Contains(wanted, g.ID) {
+			names = append(names, g.Name)
+		}
+	}
+	if len(names) != len(wanted) {
+		return customPolicyGroupsResponse{Err: fleet.NewInvalidArgumentError("group_ids", "one of the groups no longer exists")}, nil
+	}
+
+	var before []uint
+	err = common_mysql.WithTxx(ctx, customGroups.db, func(tx sqlx.ExtContext) error {
+		if err := sqlx.SelectContext(ctx, tx, &before, `SELECT group_id FROM custom_group_policies WHERE policy_id = ?`, req.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM custom_group_policies WHERE policy_id = ?`, req.ID); err != nil {
+			return err
+		}
+		for _, groupID := range wanted {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO custom_group_policies (policy_id, group_id) VALUES (?, ?)`, req.ID, groupID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, customGroups.logger)
+	if err != nil {
+		return customPolicyGroupsResponse{Err: ctxerr.Wrap(ctx, err, "save the policy's groups")}, nil
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(before)), wanted) {
+		customGroupsLog(ctx, "policy's groups changed", "policy_id", req.ID, "group_ids", fmt.Sprint(wanted))
+		customGroupsMarkChanged(ctx)
+		customLog(ctx, svc, customLogPolicyGroups, customLogDetails{"policy_id": policy.ID, "policy_name": policy.Name, "groups": names})
+	}
+	return customPolicyGroupsResponse{PolicyID: req.ID, GroupIDs: append([]uint{}, wanted...)}, nil
 }
 
 func customAddGroupHostsEndpoint(ctx context.Context, request interface{}, svc fleet.Service) (fleet.Errorer, error) {
@@ -598,7 +706,7 @@ func customSetHostGroupEndpoint(ctx context.Context, request interface{}, svc fl
 	if err := customGroupsSetHostGroup(ctx, host.ID, groupID); err != nil {
 		return customHostGroupResponse{Err: err}, nil
 	}
-	customGroupsLog(ctx, "host group changed", "host_id", host.ID, "group_id", fmt.Sprint(groupID))
+	customGroupsLog(ctx, "host group changed", "host_id", host.ID, "group_id", ptr.ValOrZero(groupID))
 	customGroupsMarkChanged(ctx)
 	customGroupsRequestRefetch(ctx, host.ID)
 
@@ -740,9 +848,7 @@ FROM custom_group_state WHERE id = 1`)
 	return true, ctxerr.Wrap(ctx, err, "update custom group state")
 }
 
-// customGroupsSweep removes every stored result of a policy that has groups for a host
-// that is in none of them. A policy with no group applies to every host, so nothing of
-// it is ever out of scope.
+// customGroupsSweep removes every stored result of a policy for a host it does not apply to.
 func customGroupsSweep(ctx context.Context) error {
 	for range 100 { // far more batches than any real fleet needs; guards against looping forever
 		var rows []struct {
@@ -753,11 +859,7 @@ func customGroupsSweep(ctx context.Context) error {
 		err := sqlx.SelectContext(ctx, customGroups.db, &rows, `
 SELECT pm.host_id, pm.policy_id
 FROM policy_membership pm
-WHERE EXISTS (SELECT 1 FROM custom_group_policies gp WHERE gp.policy_id = pm.policy_id)
-  AND NOT EXISTS (
-    SELECT 1 FROM custom_group_policies gp
-    JOIN custom_group_hosts gh ON gh.group_id = gp.group_id
-    WHERE gp.policy_id = pm.policy_id AND gh.host_id = pm.host_id)
+WHERE NOT `+customGroupsPolicyAppliesSQL("pm.policy_id", "pm.host_id")+`
 ORDER BY pm.host_id
 LIMIT ?`, customGroupsSweepBatch)
 		if err != nil {

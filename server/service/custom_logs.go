@@ -25,6 +25,7 @@ const (
 	customLogGroupEdited         = "edited_device_group"
 	customLogGroupDeleted        = "deleted_device_group"
 	customLogGroupPolicies       = "edited_device_group_policies"
+	customLogPolicyGroups        = "edited_policy_groups"
 	customLogGroupSecretLinked   = "linked_device_group_enroll_secret"
 	customLogGroupSecretUnlinked = "unlinked_device_group_enroll_secret"
 	customLogGroupJoined         = "moved_device_to_group"

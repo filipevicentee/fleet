@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customAppCatalogTables...)
 	stmts = append(stmts, customAppVersionTables...)
 	stmts = append(stmts, customAgentProtectionTables...)
+	stmts = append(stmts, customCanceledRunTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
@@ -248,10 +249,12 @@ func customCoreStep(ctx context.Context, fn func(context.Context) error) (err er
 }
 
 // customActivityOverlay is what the activity list endpoints pass their result through
-// (see server/activity/api/custom_overlay.go): current host names, then our script runs.
+// (see server/activity/api/custom_overlay.go): current host names, our script runs, and who
+// had asked for the canceled ones.
 func customActivityOverlay(ctx context.Context, activities []*activity_api.Activity) {
 	customOverlayActivityNames(ctx, activities)
 	customOverlayScriptRuns(ctx, activities)
+	customOverlayCanceledRuns(ctx, activities)
 }
 
 // customCoreAuthorize is the first check of every endpoint of these features. It also

@@ -20,6 +20,13 @@
       "description": "Windows' power mode is \"Best performance\", plugged in and on battery.",
       "resolution": "Settings > System > Power & battery > Power mode = Best performance (both plugged in and on battery), or run the saved script best-performance.ps1.",
       "query": "SELECT 1 WHERE EXISTS (SELECT 1 FROM registry WHERE path = 'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\ActiveOverlayAcPowerScheme' AND LOWER(data) = 'ded574b5-45a0-4f42-8737-46345c09c238') AND EXISTS (SELECT 1 FROM registry WHERE path = 'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Power\\User\\PowerSchemes\\ActiveOverlayDcPowerScheme' AND LOWER(data) = 'ded574b5-45a0-4f42-8737-46345c09c238');"
+    },
+    {
+      "name": "No unexpected admin accounts",
+      "platform": "darwin,windows",
+      "description": "Nobody but IT is an administrator of the device. Left out: the account Windows itself comes with (Administrator), root on a Mac, and IT's own account, named at the end of the query. Meant for the groups whose people are not to have admin rights.",
+      "resolution": "See which account it is with the report \"Local administrators\". Then, on the device, as an administrator: Windows: Settings > Accounts > Other users > the account > Change account type > Standard User. Mac: System Settings > Users & Groups > the account > switch off \"Allow this user to administer this computer\". Or put the device in a group that may have admin rights.",
+      "query": "SELECT 1 WHERE EXISTS (SELECT 1 FROM user_groups WHERE gid IN (544, 80)) AND NOT EXISTS (SELECT 1 FROM user_groups ug LEFT JOIN users u ON u.uid = ug.uid WHERE ((ug.gid = 544 AND ug.uid <> 500) OR (ug.gid = 80 AND ug.uid <> 0)) AND LOWER(COALESCE(u.username, '')) NOT IN ('it-account-name'));"
     }
   ]
 }

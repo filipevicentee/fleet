@@ -27,7 +27,7 @@ func TestCustomGroupPolicyScope(t *testing.T) {
 	fleet.CustomGroupsReady.Store(true)
 	sql, args = customGroupPolicyScope(policyQueriesForHostStmt+" AND p.id IN (?, ?)", []any{1, 2}, 7)
 	require.True(t, strings.HasPrefix(sql, policyQueriesForHostStmt+" AND p.id IN (?, ?) AND ("), sql)
-	assert.True(t, strings.HasSuffix(sql, "cgh.host_id = ?))"), sql)
+	assert.True(t, strings.HasSuffix(sql, "cgh.host_id = ?), 0)))"), sql)
 	assert.Equal(t, strings.Count(sql, "("), strings.Count(sql, ")"), "unbalanced parentheses:\n%s", sql)
 	assert.Equal(t, []any{1, 2, uint(7)}, args)
 

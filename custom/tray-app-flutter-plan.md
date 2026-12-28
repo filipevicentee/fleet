@@ -184,8 +184,8 @@ tested without them:
    (`server/service/custom_app_*.go`) + console screen.
 2. **Agent installer without Fleet Desktop**: build without `--fleet-desktop` and
    without `CUSTOM_FLEET_DESKTOP`; update the installer command the console shows. Our
-   Go tray hooks can then be retired later. Worth checking then: whether
-   `--disable-updates` is still needed.
+   Go tray hooks can then be retired later. `--disable-updates` was
+   dropped on 2026-12-23: nothing needs it any more.
 3. Done 2026-12-22 (needs image `custom17`): description, installed version and "update
    available" per app on the device endpoint.
 4. Uninstall protection on Windows keeps reinstalling the agent only; the "Required"
