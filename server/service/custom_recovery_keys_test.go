@@ -394,18 +394,7 @@ func TestCustomCoreRoutesRegistered(t *testing.T) {
 // Catches hooks lost in a merge. The startup and route hooks are checked in
 // custom_host_names_test.go.
 func TestCustomRecoveryKeysHooksPresent(t *testing.T) {
-	file := "frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx"
-	b, err := os.ReadFile(filepath.Join("..", "..", file))
-	require.NoError(t, err)
-	for _, s := range []string{
-		"// CUSTOM: recoverykeys\nimport RecoveryKeyCard from \"custom/RecoveryKeyCard\";",
-		"{/* CUSTOM: recoverykeys */}\n",
-		"<RecoveryKeyCard host={host} className={defaultCardClass} />",
-	} {
-		assert.True(t, strings.Contains(string(b), s), "hook missing in %s: %q", file, s)
-	}
-
-	b, err = os.ReadFile("custom.go")
+	b, err := os.ReadFile("custom.go")
 	require.NoError(t, err)
 	for _, s := range []string{
 		"InitCustomRecoveryKeys(ctx, ds, dbConns, logger)", "attachCustomRecoveryKeyRoutes(ue)",

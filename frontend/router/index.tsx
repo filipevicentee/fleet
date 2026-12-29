@@ -318,41 +318,6 @@ const LazyManagePoliciesPage = lazyPage(
       /* webpackChunkName: "policies" */ "pages/policies/ManagePoliciesPage"
     )
 );
-// CUSTOM: builtinpolicies
-const LazyCustomBuiltinPoliciesPage = lazyPage(
-  () =>
-    import(
-      /* webpackChunkName: "custom-builtin-policies" */ "custom/BuiltinPolicies/BuiltinPoliciesPage"
-    )
-);
-// CUSTOM: appcatalog
-const LazyCustomAppCatalogPage = lazyPage(
-  () => import(/* webpackChunkName: "custom-app-catalog" */ "custom/AppCatalog")
-);
-const LazyCustomDeviceAppsPage = lazyPage(
-  () =>
-    import(
-      /* webpackChunkName: "custom-device-apps" */ "custom/AppCatalog/DeviceAppsPage"
-    )
-);
-// CUSTOM: groups
-const LazyCustomGroupsPage = lazyPage(
-  () => import(/* webpackChunkName: "custom-groups" */ "custom/Groups")
-);
-// CUSTOM: notifications
-const LazyCustomNotificationsPage = lazyPage(
-  () =>
-    import(
-      /* webpackChunkName: "custom-notifications" */ "custom/Notifications"
-    )
-);
-// CUSTOM: recoverykeys
-const LazyCustomRecoveryKeyArchivePage = lazyPage(
-  () =>
-    import(
-      /* webpackChunkName: "custom-recovery-key-archive" */ "custom/RecoveryKeyCard/RecoveryKeyArchivePage"
-    )
-);
 const LazyManageLabelsPage = lazyPage(
   () => import(/* webpackChunkName: "labels" */ "pages/labels/ManageLabelsPage")
 );
@@ -665,22 +630,6 @@ const routes = (
             <Redirect from="teams/:team_id/users" to="fleets" />
             <Redirect from="teams/:team_id/options" to="fleets" />
           </Route>
-          {/* CUSTOM: appcatalog */}
-          <Route path="app-catalog" component={LazyCustomAppCatalogPage} />
-          {/* CUSTOM: groups */}
-          <Route path="groups" component={LazyCustomGroupsPage} />
-          <Route path="groups/:group_id" component={LazyCustomGroupsPage} />
-          {/* CUSTOM: notifications */}
-          <Route path="notifications" component={LazyCustomNotificationsPage} />
-          <Route
-            path="notifications/runs"
-            component={LazyCustomNotificationsPage}
-          />
-          {/* CUSTOM: recoverykeys */}
-          <Route
-            path="recovery-keys/archive"
-            component={LazyCustomRecoveryKeyArchivePage}
-          />
           <Route path="labels">
             <IndexRedirect to="manage" />
             <Route path="manage" component={LazyManageLabelsPage} />
@@ -866,8 +815,6 @@ const routes = (
           <Route path="policies">
             <IndexRedirect to="manage" />
             <Route path="manage" component={LazyManagePoliciesPage} />
-            {/* CUSTOM: builtinpolicies */}
-            <Route path="built-in" component={LazyCustomBuiltinPoliciesPage} />
             <Route component={AuthAnyMaintainerAnyAdminRoutes}>
               <Route path="new">
                 <IndexRoute component={LazyEditPolicyPage} />
@@ -892,11 +839,6 @@ const routes = (
         <Route
           path=":device_auth_token/notifications/:notification_uuid"
           component={DeviceNotificationPage}
-        />
-        {/* CUSTOM: appcatalog */}
-        <Route
-          path=":device_auth_token/apps"
-          component={LazyCustomDeviceAppsPage}
         />
         <Route path="sso-error" component={DeviceUserSSOErrorPage} />
         <Route component={LazyDeviceUserPage}>

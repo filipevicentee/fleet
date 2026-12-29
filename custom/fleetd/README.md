@@ -76,9 +76,9 @@ For a Mac use `--type=pkg` and point `CUSTOM_FLEET_DESKTOP` at `desktop.app.tar.
 `--enable-scripts` belongs in every installer (Fleet's own Add hosts command has it):
 without it the agent refuses to run scripts, and the BitLocker script is one.
 
-Fleet's own Add hosts dialog (Hosts → Add hosts → Windows) still shows this command,
-with the server's address and the enroll secret filled in. The certificate and output
-paths it shows are set in `frontend/custom/AddHosts/installerCommand.tsx`.
+The console shows this command under Settings → Enroll, with the server's address and the
+enroll secret filled in. Fleet's own Add hosts dialog shows Fleet's standard command: do not
+use that one.
 
 Installing it over an existing agent upgrades in place; the device stays enrolled.
 

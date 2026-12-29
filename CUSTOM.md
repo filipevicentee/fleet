@@ -5,6 +5,23 @@ After a merge/rebase, `git grep -n "CUSTOM:"` must find each hook below (it also
 our own files, which carry a `CUSTOM:` header). The `Test...HooksPresent` tests in
 `server/service/custom_*_test.go` fail if a hook goes missing.
 
+## Fleet's own web interface: not changed
+
+Since 2026-12-29 `frontend/` is exactly what Fleet ships (`git diff <tag> -- frontend` is
+empty). All our screens are in fleet-console, a project of its own
+(`/home/indie/fleet-console`); what used to be in `frontend/custom/` is in this repo's history
+up to `e41e7870a8`. So an update of Fleet can never conflict there:
+`TestCustomFrontendIsFleetsOwn` fails if a change of ours gets in again.
+
+The folder stays in the repo and in the image. Deleting it would bring conflicts instead of
+saving them (Fleet changes these files in every release), and devices and the server need
+parts of it: the "My device" page (`/device/<token>`, where a Mac turns on MDM), the phone
+enrollment page (`/enroll`), the Windows MDM terms page, single sign-on, and the first setup
+of a new server. Fleet's dashboard also stays as a fallback for when the console is down. It
+knows nothing of our features: groups, notifications, the App catalog, "Used by", recovery
+keys, built-in policies ("Edit" and "Delete" are offered there, and the server refuses them
+with 409).
+
 ## Core (shared by all backend features)
 
 `server/service/custom.go` holds the only two entry points Fleet's backend calls. A new
@@ -17,7 +34,6 @@ backend feature adds a line there, not another hook in Fleet's files.
 | `server/service/orbit.go` (`SaveHostScriptResult`) | `customOnScriptResult(ctx, hsr) // CUSTOM: core` (right after the error check of `svc.ds.SetHostScriptExecutionResult`) | Tells our code that a device reported a script's result. Hands over and returns at once (the work runs in the background and can never fail the device's request). Without it no recovery key is stored and automatic runs are only followed up by the once-a-minute catch-up |
 | `server/service/orbit.go` (`GetHostScript`) | `script, err = customOnScriptFetch(ctx, host.ID, script, err) // CUSTOM: core` (between `script, err := svc.ds.GetHostScriptExecutionResult(ctx, execID)` and its error check) | A device is about to be handed a script. Fleet keeps no record of that; for an erase we need it: the fetch is recorded (from then on the erase cannot be withdrawn) and a withdrawn erase is not handed over (Fleet's own "not found" answer). Every other script passes through unchanged, without a database call. Without it Fleet cannot tell whether a device already has an erase, so "withdrawn" would prove nothing: see "erase" |
 | `server/service/handler.go` | `attachCustomPublicRoutes(ne) // CUSTOM: core` (right after `ne := newNoAuthEndpointer(svc, opts, r, apiVersions...)`) | Endpoints reached with no login at all. Today one: the download address Windows' MDM client is given for the agent installer (see "agentprotection"). Without it that download answers 404 and a removed agent is never put back |
-| `frontend/index.scss` | `@import "custom/**/*.scss"; // CUSTOM: core …` (must stay the LAST line) | Load every `frontend/custom/**/_styles.scss`, after Fleet's styles so ours can override |
 
 ## Feature: hostnames (custom host display names)
 
@@ -29,7 +45,6 @@ Our files (never conflict on merge):
 - `server/fleet/custom.go` — `CustomHostNamesReady` switch shared by the service and datastore packages
 - `server/service/custom_host_names_test.go` — unit tests incl. hook tests
 - `server/service/integration_custom_host_names_test.go` — MySQL/HTTP integration test
-- `frontend/custom/HostNameEditor/` — edit button + dialog, API client, Jest tests
 
 Hooks in upstream files:
 
@@ -41,8 +56,6 @@ Hooks in upstream files:
 | `server/service/labels.go` (`listHostsInLabelEndpoint`) | `Hosts: customApplyHostNames(ctx, hostResponses)` … `// CUSTOM: hostnames` | Display name in hosts table filtered by label |
 | `server/datastore/mysql/mysql.go` (`hostSearchLike`) | `return customHostSearchLike(sql, params, base, args, match, len(columns)) // CUSTOM: hostnames, groups` (was `return base, args`) | Host search (hosts list, its count, hosts in a label, target picker) also matches custom names. Only active once `fleet.CustomHostNamesReady` is set at startup. Shared with the groups feature: a search for `group:<name>` becomes an exact filter on the host's group |
 | `server/activity/internal/service/handler.go` (`listActivitiesEndpoint`, `listHostPastActivitiesEndpoint`) | `Activities: api.ApplyCustomActivityOverlay(ctx, activities), // CUSTOM: hostnames` (2 lines) | Activity feed (dashboard and host page) shows current display names |
-| `frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx` | `// CUSTOM: hostnames` + `import HostNameEditor from "custom/HostNameEditor";` (line 2–3; the import sorter requires this position) | Import |
-| `frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx` | `{/* CUSTOM: hostnames */}` + `<HostNameEditor host={summaryData} deviceUser={deviceUser} />` | Edit button next to the host name |
 
 Custom tables (created at startup with `CREATE TABLE IF NOT EXISTS`, outside Fleet migrations, no FKs):
 
@@ -55,9 +68,8 @@ Custom API endpoints:
 
 ## Feature: usedby ("Used by" email)
 
-Replaces Fleet's host-page User card (its IdP fields are Premium-only) with our own card
-showing one "Used by" email. The email is Fleet's `custom` device mapping, saved with
-Fleet's free `PUT /api/latest/fleet/hosts/{id}/device_mapping` (host write access). No
+One "Used by" email per device, shown and set in the console. The email is Fleet's `custom`
+device mapping, saved with Fleet's free `PUT /api/latest/fleet/hosts/{id}/device_mapping` (host write access). No
 custom table.
 
 Removing it (since 2026-11-30, on the user's request; before that it could only be
@@ -69,22 +81,10 @@ datastore method (`ReplaceHostDeviceMapping`); emails from other sources stay.
 
 Our files:
 
-- `frontend/custom/UsedByCard/` — card, edit dialog, API client, Jest tests (incl. `usedByPriority.tests.tsx` for the column order)
 - `server/service/custom_used_by.go` — the remove endpoint (`InitCustomUsedBy` and `attachCustomUsedByRoutes`, called from `custom.go`)
 - `server/service/custom_used_by_test.go`, `custom_used_by_mysql_test.go` — hook test, permissions, removal against a real database
 
-Hooks in upstream files:
-
-| File | Hook | Purpose |
-|------|------|---------|
-| `frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx` | `// CUSTOM: usedby` + `import UserCard from "custom/UsedByCard";` (top of imports; replaces the removed `import UserCard from "../cards/User";`) | Our card instead of Fleet's User card |
-| `frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx` | `hostId={host.id} // CUSTOM: usedby` (first prop of `<UserCard`) | Host id needed to save |
-| `frontend/pages/hosts/details/DeviceUserPage/DeviceUserPage.tsx` | same import swap as above | Read-only "Used by" on the end-user My device page |
-| `frontend/pages/hosts/ManageHostsPage/HostTableConfig.tsx` (`sourcePriority`) | `if (source === "custom") return 0.5; // CUSTOM: usedby` | Hosts table "User email" column shows the Used by email before Chrome profile emails |
-| `frontend/pages/hosts/ManageHostsPage/HostTableConfig.tests.tsx` | `expect(primaryEmail).toBe("custom1@acmecorp.com"); // CUSTOM: usedby …` | Upstream test updated for the new order (was expecting the Chrome email) |
-
-Our card accepts all of Fleet's User card props, so if Fleet adds or renames one,
-TypeScript fails the build instead of silently breaking.
+No hook in Fleet's files.
 
 ## Core, continued: shared state of the newer backend features
 
@@ -95,9 +95,6 @@ independent and panic-safe, a MySQL `GET_LOCK` so two servers on one database ne
 act), `customCoreAuthorize` (first check of every endpoint of these features), and
 `custom_settings (name PK, value)` for the few values they keep (the automation switch,
 the new-device watermark, "old keys imported").
-
-`frontend/custom/Quiet.tsx` is the error boundary every small piece embedded in a Fleet
-screen is wrapped in (it renders nothing if it breaks).
 
 ## Feature: bitlocker + recoverykeys (BitLocker, Fleet's own recovery key store)
 
@@ -142,7 +139,6 @@ Our files:
 - `server/service/custom_scripts_powershell_test.go` — runs both scripts in real Windows PowerShell against a pretend disk (skipped where there is no `powershell.exe`)
 - `server/service/custom_recovery_keys_test.go`, `custom_recovery_keys_mysql_test.go`, `custom_core_helpers_test.go` — tests
 - `server/service/testdata/custom_recovery_keys/` — throwaway key pair + real-format output
-- `frontend/custom/RecoveryKeyCard/` — host-page card, archive page, API client, Jest tests
 - `custom/bitlocker/` — policies, README, the command-line recovery tool and its tests
 - `custom/escrow/escrow.crt` — public escrow certificate (reference copy; the scripts get the certificate from the key pair the server was given)
 
@@ -151,10 +147,6 @@ Hooks in upstream files:
 | File | Hook | Purpose |
 |------|------|---------|
 | (core) | `InitCustomRecoveryKeys`, `InitCustomCore`, `attachCustomRecoveryKeyRoutes`, called from `custom.go`; the `customOnScriptResult` hook in `orbit.go` | Load the escrow key, create the tables, register the endpoints, take keys in |
-| `frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx` | `// CUSTOM: recoverykeys` + `import RecoveryKeyCard from "custom/RecoveryKeyCard";` (top of imports) | Import |
-| `frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx` | `{/* CUSTOM: recoverykeys */}` + `<RecoveryKeyCard host={host} className={defaultCardClass} />` (before `<LabelsCard`) | The card (renders only for Windows hosts) |
-| `frontend/router/index.tsx` | `// CUSTOM: recoverykeys` + `const LazyCustomRecoveryKeyArchivePage = lazyPage(...)` | Archive page, loaded on demand |
-| `frontend/router/index.tsx` | `{/* CUSTOM: recoverykeys */}` + `<Route path="recovery-keys/archive" component={LazyCustomRecoveryKeyArchivePage} />` | `/recovery-keys/archive` |
 
 Server configuration (environment variables of the Fleet server). Since the rework the
 whole feature needs them: without the key pair the script cannot be built and no key is
@@ -201,6 +193,27 @@ overlay; stored activities are not changed).
 - Table: `custom_script_runs (id, host_id, host_name, script, script_name, source, policy_id, policy_name, user_email, execution_id, queued_at, finished_at, exit_code, summary, nonce, handled_at)`. `script` is `builtin:<name>` or `saved:<id of a saved script>`; `source` is `policy`, `system` or `user`; `summary` is one line of the output (the `ERROR:` line of a failed run).
 - Endpoint: `GET /api/latest/fleet/custom/script_runs` → the newest 500 runs (whoever may list hosts); `?policy_id=N` narrows it to the runs that policy started (a policy's own page); `?before_id=N` reads on with the runs older than that one (the console's export)
 
+## Feature: accounts (who is an administrator of a device)
+
+Fleet keeps one group per local account (`host_users.groupname`), and that did not tell the
+administrators: on Windows the agent reads accounts and their group only every 30 minutes
+(osquery's `users` and `groups` tables, `users_service_interval`), on a Mac the group is
+"staff" for everyone. `customUsersQuery` wraps Fleet's own question and answers the same
+columns, but takes the administrators from `user_groups`, which is read when asked:
+"Administrators" on Windows (whatever its language), "admin" on a Mac, nobody else. Fleet's
+question itself is not copied; Linux is left alone.
+
+A device is also asked to report again after EVERY script, not only after ours
+(`customScriptAskForReport` in `custom_scripts.go`, through the `customOnScriptResult` hook),
+so the page shows what a script changed within a minute.
+
+- Files: `server/service/osquery_utils/custom_accounts.go`, `custom_accounts_test.go` (runs the question in SQLite, and fails if Fleet's question gets other columns), `server/service/custom_scripts_mysql_test.go`
+- Known limit: an account made on Windows a moment ago shows up with the agent's next scan, up to 30 minutes later.
+
+| File | Hook | Purpose |
+|------|------|---------|
+| `server/service/osquery_utils/queries.go` (`usersQuery`) | `Query:            customUsersQuery(usersQueryStr), // CUSTOM: accounts` (was `usersQueryStr`) | The administrators as they are now |
+
 ## Feature: automation (what happens when a device fails a policy)
 
 Each policy is set to: check only (stock Fleet), notify, or run a script and notify if the
@@ -225,25 +238,15 @@ device still fails afterwards. Our own engine on our own tables; Fleet's policy 
   Windows, `.sh` for macOS; Controls → Scripts). Only Windows and macOS devices get scripts.
 
 Our files: `server/service/custom_automation.go`, `custom_automation_mysql_test.go`,
-`custom_notifications_test.go` (hook test), `frontend/custom/PolicyAutomation/` ("On
-failure" column, dialog, API client, Jest tests; `PolicyPage.tsx` for a policy's own page).
+`custom_notifications_test.go`.
 
-On a policy's own page (`/policies/:id`) the same setting is shown among the policy's
-properties ("On failure", opening the same dialog), and the "Automation runs" section lists
-the scripts our Fleet ran because a device failed that policy
-(`GET /custom/script_runs?policy_id=`). That section stands where Fleet's own list of the
-same name was: Fleet's list could, in the free version, only ever show Fleet's own webhook
-and ticket automations (those firings are still in the Activity feed). Fleet's "Reset
-policy" button is kept, calling Fleet's own endpoint; resetting clears the device's
+The console shows a policy's setting and the scripts our Fleet ran because a device failed it
+(`GET /custom/script_runs?policy_id=`). Fleet's own "Reset policy" clears the device's
 results, so our engine starts afresh for it.
 
 | File | Hook | Purpose |
 |------|------|---------|
 | (core) | `attachCustomAutomationRoutes`, the loop step `customAutomationRun` (every minute) and `customAutomationNoAnswer` (every 10 minutes) in `custom.go` | Endpoints and engine |
-| `frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx` | `// CUSTOM: automation` + `import { policyAutomationColumn } from "custom/PolicyAutomation";` | Import |
-| same file | `policyAutomationColumn as IDataColumn, // CUSTOM: automation` (after the groups column) | "On failure" column; click opens the dialog (admins, maintainers) |
-| `frontend/pages/policies/details/PolicyDetailsPage/PolicyDetailsPage.tsx` | `// CUSTOM: automation (our runs stand in for "../components/PolicyAutomationsActivitiesTable")` + `import PolicyAutomationsActivitiesTable, { PolicyOnFailure } from "custom/PolicyAutomation/PolicyPage";` (REPLACES Fleet's import of `../components/PolicyAutomationsActivitiesTable`) | Our runs in the "Automation runs" section. The page's JSX keeps Fleet's name for it, so only this import line differs from upstream. If Fleet changes the props it passes, TypeScript says so |
-| same file | `{/* CUSTOM: automation */}` + `<PolicyOnFailure policy={storedPolicy} />` (after `{renderAutomations()}`) | "On failure" among the policy's properties |
 
 Custom tables:
 
@@ -274,49 +277,19 @@ and is still there). From the lock feature: "Lock requested", "Device locked", "
 unlocked" (records), and "Lock did not happen", "Lock answer unclear", "Locked, not
 restarted", "Key not replaced" (need attention).
 
-Our files: `server/service/custom_notifications.go`, `custom_notifications_test.go`,
-`frontend/custom/Notifications/` (page with the tabs "Notifications" and "Automatic runs",
-the open count in the top menu, API client, styles, Jest tests, `testHandlers.ts`).
+Our files: `server/service/custom_notifications.go`, `custom_notifications_test.go`.
 
 | File | Hook | Purpose |
 |------|------|---------|
 | (core) | `attachCustomNotificationRoutes`, the loop step `customNotifyNewDevices` in `custom.go` | Endpoints, new-device watcher |
-| `frontend/components/top_nav/SiteTopNav/navItems.ts` | `// CUSTOM: notifications` + the `{ name: "Notifications", ... }` item (after the Groups item) | "Notifications" in the top menu |
-| `frontend/components/top_nav/SiteTopNav/SiteTopNav.tsx` | `// CUSTOM: notifications` + `import { customNavName } from "custom/Notifications/NavBadge";` (line 2–3; the import sorter requires this position) | Import (directly from the file, so the page itself stays out of the main bundle) |
-| same file | `{customNavName(name) /* CUSTOM: notifications */}` (was `{name}`; 2 places: the entry while its page is open, and while another one is) | The open count next to the entry's name; every other entry is unchanged |
-| `frontend/router/index.tsx` | `// CUSTOM: notifications` + `const LazyCustomNotificationsPage = lazyPage(...)` | Page, loaded on demand |
-| `frontend/router/index.tsx` | `{/* CUSTOM: notifications */}` + the two `<Route>`s `notifications` and `notifications/runs` | `/notifications`, `/notifications/runs` |
-| `frontend/test/default-handlers.ts` | `// CUSTOM: notifications` + `import customNotificationHandlers from "custom/Notifications/testHandlers";` and `...customNotificationHandlers, // CUSTOM: notifications` | Default answers for our endpoints in Fleet's own Jest suites |
 
 Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key, created_at, closed_at, closed_by)` (`subject` and `link` are the App catalog's: the app, and the web address typed with a request). From the appcatalog feature: "App requested" and "App install failed" (both need attention); an open "App requested" entry has "Install on this device" beside "Done" for admins and maintainers.
 
 Custom API endpoints:
 
-- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all[&type=<kind>][&before_id=<id>]` → the newest 500 (with `before_id` the newest 500 older than that entry: the console's export reads on with it), and `open_count` (whoever may list hosts). `info` is every kind that does not need attention. `type` narrows to one kind (the second dropdown on the page, "All types" + every kind); it must be one of `customNotificationTypes` (422 otherwise) and is part of the query, so the 500 are of that kind and older entries are found. A NEW KIND goes in three places: the constants, `customNotificationTypes` (a test compares the two) and `TYPE_LABELS` in `NotificationsPage.tsx` (the same test checks it; the dropdown is built from it). No search box and no separate tab, on the user's decision
+- `GET /api/latest/fleet/custom/notifications?show=attention|info|closed|all[&type=<kind>][&before_id=<id>]` → the newest 500 (with `before_id` the newest 500 older than that entry: the console's export reads on with it), and `open_count` (whoever may list hosts). `info` is every kind that does not need attention. `type` narrows to one kind; it must be one of `customNotificationTypes` (422 otherwise) and is part of the query, so the 500 are of that kind and older entries are found. A NEW KIND goes in three places: the constants, `customNotificationTypes` (a test compares the two) and the console's `src/pages/alerts/notificationTypes.ts` (no test here can check that one: it is another project)
 - `GET /api/latest/fleet/custom/notifications/count` → `{open}` for the top menu
 - `POST /api/latest/fleet/custom/notifications/{id}/done` (policy write access: admin, maintainer)
-
-## Feature: addhosts (our installer command in the Add hosts dialog)
-
-The Windows tab of Fleet's Add hosts dialog shows the command that builds the agent with
-our tray app (see the trayapp feature): our `./build/fleetctl`, `CUSTOM_FLEET_DESKTOP=...`
-in front, `--disable-updates`, the server certificate and the output file. Frontend only.
-The build machine's paths (certificate, output file) are constants in
-`frontend/custom/AddHosts/installerCommand.tsx` (`BUILD_MACHINE`); change them there when
-the admin PC or the server's certificate changes.
-
-Unchanged, still Fleet's standard command: macOS (our Mac tray app is not built yet),
-Linux, the Server option (no tray app) and the Advanced tab.
-
-Our files: `frontend/custom/AddHosts/` (command, help text, Jest tests, and `_styles.scss`,
-which makes the dialog's command box tall enough for our longer command),
-`server/service/custom_add_hosts_test.go` (hook test).
-
-| File | Hook | Purpose |
-|------|------|---------|
-| `frontend/components/AddHostsModal/PlatformWrapper/PlatformWrapper.tsx` | `// CUSTOM: addhosts` + `import { customInstallerCommand, customInstallerHelp } from "custom/AddHosts";` (first import) | Import |
-| `frontend/components/AddHostsModal/PlatformWrapper/PlatformWrapper.tsx` | `value={customInstallerCommand(packageType, renderInstallerString(packageType))} // CUSTOM: addhosts` (was `value={renderInstallerString(packageType)}`, in the last `InputField`) | The command shown and copied |
-| `frontend/components/AddHostsModal/PlatformWrapper/PlatformWrapper.tsx` | `helpText={customInstallerHelp(packageType, renderInstallerString(packageType), packageTypeHelpText)} // CUSTOM: addhosts` (was `helpText={packageTypeHelpText}`) | Where to run it |
 
 ## Feature: passwords ("Change password" in the host's Actions dropdown)
 
@@ -467,11 +440,8 @@ Our files:
 - `server/service/custom_scripts/change-password.ps1` — the device script
 - `server/service/custom_passwords_test.go` — accounts, script text, output parsing, statuses, and the script itself in real Windows PowerShell against pretend accounts and pretend sessions (skipped where there is no `powershell.exe`)
 - `server/service/custom_passwords_mysql_test.go` — the whole flow against a real database
-- `frontend/custom/ChangePassword/` — dialog, API client, styles, Jest tests
 
-No hook of its own: the dropdown entry and the dialog use the hooks of `hostactions`
-(`addHostQuickActions`, `withHostQuickActions`, `<HostQuickActions>`), in
-`frontend/custom/HostActions/HostQuickActions.tsx`.
+No hook of its own.
 
 Custom tables: `custom_password_changes (id, host_id, username, force_change, nonce UNIQUE, user_id, user_email, requested_at, cms BLOB NULL, note, stored_at, expires_at, removed_at, views, last_viewed_at, last_viewed_by, notified_at, typed, secret_id, sign_out, sign_out_result)` (`typed` and `secret_id`, the Fleet secret variable of a typed password while its run lasts, and later `sign_out` and `sign_out_result`, were added after the table first went out: `customCoreEnsureColumns` in `custom.go` adds columns an existing table lacks, since `CREATE TABLE IF NOT EXISTS` does not) and `custom_password_views (id, change_id, host_id, username, user_id, user_email, viewed_at)`. A request's script run is found in `custom_script_runs` by the one-time value they share.
 
@@ -696,13 +666,9 @@ Our files:
 - `server/service/custom_erase.go` — endpoints, the fetch record, what is read from the script's result, fresh enrolments, the sweep (`attachCustomEraseRoutes`, the table and the loop step `customErasesSweep` are called from `custom.go`; `customEraseOnScriptResult` from `customScriptRunHandle`; `customEraseOnScriptFetch` from `customOnScriptFetch`; `customErasesOnEnroll` from `customGroupsOnEnroll`)
 - `server/service/custom_scripts/erase-device.ps1` — the device script
 - `server/service/custom_erase_test.go`, `custom_erase_mysql_test.go` — statuses, the script in PowerShell, the whole flow against a real database (`TestCustomEraseMySQL`), everything that must never happen behind one's back (`TestCustomEraseNeverBehindOnesBackMySQL`), what holds when something was cut off or missed (`TestCustomEraseCutOffMySQL`), what each kind of answer leads to (`TestCustomEraseAnswersMySQL`), what is said of a device afterwards and Dismiss (`TestCustomEraseAfterwardsMySQL`), the BitLocker key after an erase
-- `frontend/custom/EraseDevice/` — dialog, the marker next to the host's name, the note for the key card, API client, styles, Jest tests
 
 One hook, shared and listed under Core: `customOnScriptFetch` in `orbit.go` (`GetHostScript`),
-tested in `custom_recovery_keys_test.go` beside the result hook. The dropdown entry, the
-dialog and the marker use the hooks of `hostactions`, whose first hook line now also passes
-`isGlobalAdmin` (see there). The note under a BitLocker key is in our own
-`RecoveryKeyCard.tsx`.
+tested in `custom_recovery_keys_test.go` beside the result hook.
 
 One of the script's read-only functions more is run for real in the tests:
 `Get-SystemDriveFreeBytes` against the test machine's own system drive, and against a
@@ -728,9 +694,7 @@ restarts into the BitLocker recovery screen, and only its recovery key (on the d
 page in Fleet) gets it running again. Nothing on the device is removed.
 
 **No new hook in Fleet's files.** The backend goes through the shared entry points in
-`custom.go` (routes, tables, the loop's step, `customOnScriptResult`, `customOnScriptFetch`),
-the frontend through our own `HostQuickActions.tsx`, `RecoveryKeyCard.tsx` and the
-Notifications page.
+`custom.go` (routes, tables, the loop's step, `customOnScriptResult`, `customOnScriptFetch`).
 
 How: a built-in script (`server/service/custom_scripts/lock-device.ps1`), queued like our
 other scripts. NOT Fleet's MDM command for it (Fleet's free core refuses the lock command
@@ -865,15 +829,12 @@ Known and accepted (from the reviews of 2026-12-07):
 
 Our files: `server/service/custom_lock.go`, `custom_lock_test.go`,
 `custom_lock_mysql_test.go`, `server/service/custom_scripts/lock-device.ps1`,
-`lock-restore.ps1`; `frontend/custom/LockDevice/` (dialog, the marker next to the host's
-name, the note under the BitLocker key, API client, styles, Jest tests).
+`lock-restore.ps1`.
 
 Changes in our own older files: `custom.go` (routes, table, loop step, the fetch hook
 tells a lock from an erase), `custom_scripts.go` (two built-in scripts, never offered to
 policies; the result hook), `custom_notifications.go` (six types), `custom_recovery_keys.go`
-and `custom_automation.go` (see above), `bitlocker-escrow.ps1` (see above),
-`HostQuickActions.tsx` ("Lock device" before "Erase device", for the same people and
-devices; one dialog at a time), `RecoveryKeyCard.tsx`, the Notifications page.
+and `custom_automation.go` (see above), `bitlocker-escrow.ps1` (see above).
 
 The tests run all three scripts in real Windows PowerShell against a pretend drive
 (`TestCustomLockScriptsInPowerShell`). What keeps a test run from locking or restarting the
@@ -941,9 +902,8 @@ Fleet's own services). No endpoint. Fleet's own clean-up of old activities (Sett
 
 ## Feature: hostactions (Restart and Shut down in the host's Actions dropdown)
 
-Two entries in the host page's Actions dropdown, right after Fleet's "Run script" and only
-where Fleet offers that one (same people, same devices), for macOS and Windows hosts. Each
-asks for confirmation, then our endpoint hands a built-in script (one per platform, in
+Two entries in the Actions menu of a device's page in the console, for macOS and Windows
+devices. Each asks for confirmation, then our endpoint hands a built-in script (one per platform, in
 `server/service/custom_host_actions.go`) to Fleet's own `RunHostScript`: Fleet's checks
 apply unchanged, and the run shows in the host's activity. Both scripts wait one minute
 before the device goes down, so the user is warned and the agent can report the result.
@@ -952,15 +912,8 @@ Our files:
 
 - `server/service/custom_host_actions.go` — scripts, endpoint (`InitCustomHostActions` and `attachCustomHostActionRoutes`, called from `custom.go`)
 - `server/service/custom_host_actions_test.go`, `custom_host_actions_mysql_test.go` — scripts, permissions, hooks, queueing against a real database
-- `frontend/custom/HostActions/` — dropdown entries, confirmation dialog, API client, Jest tests
 
-| File | Hook | Purpose |
-|------|------|---------|
-| `frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx` | `// CUSTOM: hostactions` + `import { addHostQuickActions, withHostQuickActions } from "custom/HostActions";` | Import |
-| same file | `addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions` (right after `generateHostActionOptions({...});`, before the groups line) | Adds the entries: Restart, Shut down, and on Windows "Change password" and, for admins (`isGlobalAdmin`), "Lock device" and "Erase device" |
-| same file | `onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions` (shared with groups) | Our entries open our dialog; every other one goes on to Fleet |
-| `frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx` | `// CUSTOM: hostactions` + `import { HostQuickActions } from "custom/HostActions";` | Import |
-| same file | `{/* CUSTOM: hostactions */}` + `<HostQuickActions host={summaryData} deviceUser={deviceUser} />` (after `<HostGroupPicker`) | Holds the confirmation dialog |
+No hook in Fleet's files.
 
 Custom API endpoint: `POST /api/latest/fleet/custom/hosts/{id}/actions/{restart|shutdown}`
 (needs the right to run scripts on the host: admin, maintainer). No custom table of its own;
@@ -968,42 +921,7 @@ since 2026-12-23 each run gets a row in `custom_script_runs` too
 (`customRecordHostActionRun`, `builtin:restart` / `builtin:shutdown`), so that the lists of
 runs show "Restart" instead of a script without a name. Its result raises no alert.
 
-Further actions (lock, reset, change password) belong in this feature; the dropdown and
-header hooks above already cover them.
-
-## Feature: theme / branding (accent color, favicon)
-
-Frontend only. No backend code.
-
-Our files:
-
-- `frontend/custom/theme/_styles.scss` — redefines Fleet's accent CSS variables
-  (`--core-fleet-green`, `-over`, `-down`) as `#ff5b00` and darker shades for light and dark
-  mode, and the dashboard chart's green scale as an orange scale. Status colors (success,
-  error, warning) are left alone on purpose.
-- `frontend/custom/branding/favicon.png` — the company mark, 256x256. Kept out of `assets/`
-  because `make generate` runs `git clean -fx assets`; must stay above 8 KB or webpack
-  inlines it (see the README there).
-- `server/service/custom_theme_test.go` — hook test. It also fails if Fleet stops defining
-  the accent variables our override relies on.
-
-Hooks in upstream files:
-
-| File | Hook | Purpose |
-|------|------|---------|
-| (core) | the `frontend/index.scss` import above | Loads the theme stylesheet |
-| `frontend/templates/react.ejs` | `<!-- CUSTOM: branding -->` + `<link rel="icon" type="image/png" href="{{.URLPrefix}}<%= require('../custom/branding/favicon.png') %>" />` (replaces Fleet's `favicon.ico` link) | Browser tab icon |
-
-Not changed: `frontend/templates/enroll-ota.html` (iOS/Android enrollment page, not used by us)
-still links Fleet's favicon and uses Fleet's green.
-
-## Feature: hostcolumns (hosts table default columns)
-
-| File | Hook | Purpose |
-|------|------|---------|
-| `frontend/pages/hosts/ManageHostsPage/HostTableConfig.tsx` (`defaultHiddenColumns`) | `// CUSTOM: hostcolumns (...)` comment above the list; `"device_mapping",` and `"hardware_serial",` removed from it | "User email" (our Used by email) and "Serial number" show by default. Users who already saved their own column choice keep it |
-
-Test: `frontend/custom/hostsTable/hostColumns.tests.ts`.
+No hook in Fleet's files.
 
 ## Feature: groups (device groups with their own policies)
 
@@ -1020,8 +938,6 @@ The rule is written down twice, as SQL: `customGroupPolicyScopeSQL` (datastore, 
 hooks) and `customGroupsPolicyAppliesSQL` (service: the clean-up of stored results, "Check not
 answering"). The policy's own platform setting still applies, so one group can hold Macs and
 PCs. Built on our own tables: Fleet's label targeting for policies (Premium) is NOT switched on.
-Fleet's own dashboard (`frontend/custom/Groups`, no longer changed) does not know group 0: it
-shows "All devices" for a policy that is only for devices with no group.
 
 Our files:
 
@@ -1029,7 +945,6 @@ Our files:
 - `server/datastore/mysql/custom_groups.go` — the SQL our hooks add (policy scope, `group:` search)
 - `server/fleet/custom.go` — `CustomGroupsReady` switch (off until all three tables exist)
 - `server/service/custom_groups_test.go`, `custom_groups_mysql_test.go`, `custom_groups_none_mysql_test.go`, `server/datastore/mysql/custom_groups_test.go` — tests
-- `frontend/custom/Groups/` — Groups page, cells/columns, host header group + dialog, Actions-dropdown helpers, API client, styles, Jest tests, `testHandlers.ts` (see the test-setup hook)
 
 Hooks in upstream files:
 
@@ -1041,21 +956,6 @@ Hooks in upstream files:
 | `server/datastore/mysql/mysql.go` (`hostSearchLike`) | the shared search hook listed under hostnames | `group:<name>` host filter |
 | `server/service/orbit.go` (`EnrollOrbit`) | `customGroupsOnEnroll(ctx, host.ID, enrollSecret) // CUSTOM: groups` (right after the error check of `svc.ds.EnrollOrbit`) | The agent enrolls: put the host in the group its enroll secret is linked to, unless it already has a group |
 | `server/service/osquery.go` (`EnrollOsquery`) | same line (right after the error check of `svc.ds.EnrollOsquery`) | Same when osquery enrolls (also covers plain osquery without the agent) |
-| `frontend/router/index.tsx` | `// CUSTOM: groups` + `const LazyCustomGroupsPage = lazyPage(...)` (before `LazyManageLabelsPage`) | Lazy import of the page |
-| `frontend/router/index.tsx` | `{/* CUSTOM: groups */}` + two `<Route path="groups..." />` lines (before `<Route path="labels">`) | `/groups` and `/groups/:group_id` |
-| `frontend/components/top_nav/SiteTopNav/navItems.ts` | `// CUSTOM: groups` + the `Groups` item (last in `navItems`) | Top navigation entry |
-| `frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx` | `// CUSTOM: groups` + `import { HostGroupPicker } from "custom/Groups";` | Import |
-| `frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx` | `{/* CUSTOM: groups */}` + `<HostGroupPicker host={summaryData} deviceUser={deviceUser} />` (after `<HostNameEditor`) | Group next to the host name; also holds the "Change group" dialog |
-| `frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx` | `// CUSTOM: groups` + `import { addHostGroupAction, withHostGroupAction } from "custom/Groups";` | Import |
-| `frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx` | `addHostGroupAction(options, isGlobalAdmin \|\| isGlobalMaintainer); // CUSTOM: groups` (right after `generateHostActionOptions({...});`) | "Change group" as the first entry of the host page's Actions dropdown (admins, maintainers) |
-| `frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx` | `onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions` (was `onChange={onSelect}`; shared with hostactions) | Our action opens our dialog; every other action goes on to Fleet's handler |
-| `frontend/test/default-handlers.ts` (test setup only) | `// CUSTOM: groups` + `import customGroupHandlers from "custom/Groups/testHandlers";`, and `...customGroupHandlers, // CUSTOM: groups` (last entry of `handlers`) | Default answers for our two list endpoints in Fleet's own Jest suites. Without them the group next to a host makes a real network request and Fleet's host-page timer tests hang |
-| `frontend/pages/hosts/ManageHostsPage/HostTableConfig.tsx` | `// CUSTOM: groups` + `import { hostGroupColumn } from "custom/Groups";`, and `hostGroupColumn as IHostTableColumnConfig, // CUSTOM: groups` (before the `// Fleet` column) | "Group" column in the hosts list |
-| `frontend/pages/hosts/ManageHostsPage/ManageHostsPage.tsx` | `// CUSTOM: groups` + `import { HostGroupFilter, useHostSearchFromUrl } from "custom/Groups";` (first import) | Import |
-| `frontend/pages/hosts/ManageHostsPage/ManageHostsPage.tsx` | `const customTableKey = useHostSearchFromUrl(queryParams.query, searchQuery, setSearchQuery); // CUSTOM: groups` (right after the `searchQuery` state) | Fleet's page reads the search text from the address bar only when it opens; this follows later changes (our filter, a group link clicked inside the list) |
-| `frontend/pages/hosts/ManageHostsPage/ManageHostsPage.tsx` | `key={customTableKey} // CUSTOM: groups` (first prop of the hosts `<TableContainer`) | The table's search box cannot be given new text from outside, so the table is rebuilt when the search changed elsewhere |
-| `frontend/pages/hosts/ManageHostsPage/ManageHostsPage.tsx` | `{/* CUSTOM: groups */}` + `<HostGroupFilter search={searchQuery} location={location} router={router} isDisabled={isTrulyEmpty} />` (after `<LabelFilterSelect`, inside `__filter-dropdowns`) | "All groups / <group> / No group" filter beside the status and label filters |
-| `frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx` | `// CUSTOM: groups` + `import { policyGroupsColumn } from "custom/Groups";`, and `policyGroupsColumn as IDataColumn, // CUSTOM: groups` (before the Automations column) | "Groups" column in the policies list |
 
 The hosts page's group filter works through the host search the server already handles:
 `group:<name>` (exact), and `group:` with no name for the hosts that are in no group. So
@@ -1090,8 +990,8 @@ Custom API endpoints (read: anyone who can list hosts; write: admin, maintainer)
 ## Feature: builtinpolicies (policies that come with the server)
 
 A fixed catalog of policies, written in Go (`customBuiltinSets`), in sets. One switch per
-set, on the page Policies → "Built-in policies" (`/policies/built-in`). Nothing in the
-catalog can be changed from the web interface or the API: no add, edit or delete. Today
+set, in the console under Policies → "Built-in policies". Nothing in the
+catalog can be changed from the console or the API: no add, edit or delete. Today
 there is one set, "BitLocker", with "BitLocker is on (C:)" and "Recovery key is stored in
 Fleet (C:)" (they used to be `custom/bitlocker/bitlocker-policies.yml`, applied by hand).
 
@@ -1104,8 +1004,7 @@ Rules:
 - They cannot be edited or deleted: Fleet's own modify, delete and apply-specs calls
   refuse them (409, with where to turn them off). A delete of several policies leaves the
   built-in ones out and deletes the rest; a delete of built-in ones only is refused. In
-  the web interface they carry a "Built-in" tag, have no checkbox in the Policies table
-  and no "Edit policy" button.
+  the console they carry a "Built-in" tag and cannot be edited.
 - Once a minute (`customBuiltinPoliciesSweep`) every set that is on is put back as
   written: a policy changed behind our back gets its name, query, description,
   resolution and platform back; one that was deleted is made again. Results are kept
@@ -1136,10 +1035,6 @@ Our files:
 
 - `server/service/custom_builtin_policies.go` — catalog, tables, guards, sweep, endpoints
 - `server/service/custom_builtin_policies_mysql_test.go` — tests, incl. the hook lines
-- `frontend/custom/BuiltinPolicies/` — the page (`BuiltinPoliciesPage.tsx`), the marks for
-  Fleet's screens (`BuiltinMarks.tsx`: tag, hook, button; they keep their own small cache
-  so that they also work where there is no query cache), API client, styles, Jest tests,
-  `testHandlers.ts`
 
 Hooks in upstream files:
 
@@ -1148,15 +1043,9 @@ Hooks in upstream files:
 | `server/service/global_policies.go` | `DeleteGlobalPolicies`: `ids, err := customBuiltinGuardDelete(ctx, ids) // CUSTOM: builtinpolicies` (+ error return), after the authz check |
 | `server/service/global_policies.go` | `ApplyPolicySpecs`: `if err := customBuiltinGuardSpecs(ctx, policies); err != nil { // CUSTOM: builtinpolicies`, after `checkPolicySpecAuthorization` |
 | `server/service/team_policies.go` | `modifyPolicy` (serves global policies too): `if err := customBuiltinGuardModify(ctx, id); err != nil { // CUSTOM: builtinpolicies`, after the authz check |
-| `frontend/pages/policies/ManagePoliciesPage/ManagePoliciesPage.tsx` | import + `<BuiltinPoliciesButton />` before `{automationsButton}` |
-| `frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx` | import; `<BuiltinPolicyTag policyId={id} />` in the name cell; in the checkbox cell `const isBuiltin = useIsBuiltinPolicy(...)` and `if (isBuiltin) return <></>;`; in the "select all" header `const noBuiltin = useAllButBuiltin(headerProps, regularCheckboxProps);` and `: noBuiltin;` in place of `: regularCheckboxProps;` |
-| `frontend/pages/policies/details/PolicyDetailsPage/PolicyDetailsPage.tsx` | import; `const isBuiltinPolicy = useIsBuiltinPolicy(policyId);`; `<BuiltinPolicyNote policyId={policyId} />` and `!isBuiltinPolicy &&` on the "Edit policy" button |
-| `frontend/router/index.tsx` | lazy page + `<Route path="built-in" ...>` inside `policies`, BEFORE `:id` |
-| `frontend/test/default-handlers.ts` | import + `...customBuiltinPolicyHandlers` |
 
 No new hook in `custom.go`'s callers: routes, tables and the sweep step register in
-`server/service/custom.go`. `frontend/custom/Groups/GroupsPage.tsx` (ours) shows the tag
-in a group's policy tick-list.
+`server/service/custom.go`.
 
 Tables (ours): `custom_builtin_policy_sets` (`set_key`, `enabled`, `updated_by`,
 `updated_at`), `custom_builtin_policies` (`policy_key`, `set_key`, `policy_id` unique).
@@ -1201,8 +1090,7 @@ page's endpoints), `custom_app_installs.go` (installs, the device's page, the do
 requests), `custom_app_links.go` (download links: the server's check, add by link, remove a file),
 `custom_app_signer.go` (who signed a file), `custom_scripts/install-app.ps1`,
 `custom_scripts/install-app.sh`, their tests (`custom_app_catalog_test.go`,
-`custom_app_catalog_mysql_test.go`, `custom_app_links_mysql_test.go`),
-`frontend/custom/AppCatalog/`.
+`custom_app_catalog_mysql_test.go`, `custom_app_links_mysql_test.go`).
 
 | File | Hook | Purpose |
 |------|------|---------|
@@ -1210,11 +1098,7 @@ requests), `custom_app_links.go` (download links: the server's check, add by lin
 | `server/service/handler.go` | `attachCustomUploadRoutes(ue.SkipRequestBodySizeLimit().WithHTTPPreAuth(customUploadPreAuth(svc, logger))) // CUSTOM: core` (own line, a blank line after `attachCustomRoutes(ue)`) | Upload endpoints: no body size limit, and the login is checked BEFORE the body is read (Fleet's own `uploadPreAuth`, wrapped by ours, which also takes the server's write time limit off the request: a large upload outlasts it) |
 | `server/service/handler.go` | `attachCustomDeviceRoutes(de.WithCustomMiddleware(errorLimiter)) // CUSTOM: core` (right after `de := newDeviceAuthenticatedEndpointer(...)`) | Endpoints signed in with a device's token, behind Fleet's limiter for failed tokens |
 | `server/service/handler.go` | `attachCustomOrbitRoutes(oe) // CUSTOM: core` (right after `oe := newOrbitAuthenticatedEndpointer(...)`) | The download, signed in with the agent's key |
-| `orbit/cmd/desktop/desktop.go` | `openURL = menu.CustomAppCatalogURL(openURL) // CUSTOM: trayapp` (after `openURL := client.BrowserPoliciesURL(tokenReader.GetCached())`) | The tray entry opens `/device/<token>/apps` instead of "My device" |
-| `frontend/components/top_nav/SiteTopNav/navItems.ts` | `// CUSTOM: appcatalog` + the `{ name: "App catalog", ... }` item (before Notifications; left out unless global admin or maintainer) | "App catalog" in the top menu |
-| `frontend/router/index.tsx` | `// CUSTOM: appcatalog` + `LazyCustomAppCatalogPage`, `LazyCustomDeviceAppsPage` | Pages, loaded on demand |
-| `frontend/router/index.tsx` | `{/* CUSTOM: appcatalog */}` + `<Route path="app-catalog" ...>` (before Groups) | `/app-catalog` |
-| `frontend/router/index.tsx` | `{/* CUSTOM: appcatalog */}` + `<Route path=":device_auth_token/apps" ...>` (under `device`, before `sso-error`, OUTSIDE the My device wrapper) | `/device/<token>/apps`, a page of its own without Fleet's menu |
+| `orbit/cmd/desktop/desktop.go` | `openURL = menu.CustomAppCatalogURL(openURL) // CUSTOM: trayapp` (after `openURL := client.BrowserPoliciesURL(tokenReader.GetCached())`) | The OLD tray app's entry opens `/device/<token>/apps`, a page that is gone since 2026-12-29 (it shows Fleet's "not found"). Installers are built without that tray app since 2026-12-22; devices use Indie Services |
 
 `TestCustomAppCatalogHooks` fails if a merge loses one of them.
 
@@ -1267,8 +1151,7 @@ Rules:
   - In tests every package command is a stand-in (`-PackageProvider`), and the real
     install and removal functions refuse under `FLEET_CUSTOM_TEST_RUN`. Keep it so.
 - Versions, warnings and updates (added 2026-12-17; code in `custom_app_versions.go`;
-  screens ONLY in the console app, `/home/indie/fleet-console`, none in Fleet's own
-  frontend). No reporting of our own: the version a device has is read from Fleet's
+  screens in the console app, `/home/indie/fleet-console`). No reporting of our own: the version a device has is read from Fleet's
   software inventory (`host_software` → `software.title_id`).
   - Which inventory entry: `custom_apps.software_title_id`. Matched by name when the app
     is saved and every 10 minutes while there is none (`customAppMatchTitle`: Mac bundle
@@ -1465,8 +1348,7 @@ Known limits:
   an hour), and is not updated twice meanwhile; an `.msi` / `.exe` that does not upgrade
   in place must not have "Fleet updates it"; the daily re-check needs internet from the
   Fleet server and a vendor that answers `ETag` or `Last-Modified` (else the file is
-  downloaded once a day); a link's label follows the link at each check; the device's
-  own page (`/device/<token>/apps`, in Fleet's frontend) shows none of this.
+  downloaded once a day); a link's label follows the link at each check.
 - `.msix`, knowingly: never run on a real device (`Add-AppxProvisionedPackage` and the
   removals are untested for real); only a PROVISIONED package of the same name counts as
   "already there": the classic Slack (machine-wide `.msi` / `.exe`), or an .msix a person

@@ -1,9 +1,6 @@
 /* eslint-disable react/prop-types */
 // disable this rule as it was throwing an error in Header and Cell component
 // definitions for the selection row for some reason when we dont really need it.
-
-// CUSTOM: groups
-import { hostGroupColumn } from "custom/Groups";
 import React from "react";
 import { CellProps, Column } from "react-table";
 
@@ -79,7 +76,6 @@ interface IPrimaryDeviceUser {
 // are treated as equivalent by the backend.
 const sourcePriority = (source: string): number => {
   if (source === "mdm_idp_accounts" || source === "idp") return 0;
-  if (source === "custom") return 0.5; // CUSTOM: usedby
   if (source === "google_chrome_profiles") return 1;
   return 2;
 };
@@ -197,7 +193,6 @@ const allHostTableHeaders = (teamId?: number): IHostTableColumnConfig[] => [
     },
     disableHidden: true,
   },
-  hostGroupColumn as IHostTableColumnConfig, // CUSTOM: groups
   // Fleet
   {
     title: "Fleet",
@@ -804,10 +799,10 @@ const allHostTableHeaders = (teamId?: number): IHostTableColumnConfig[] => [
   },
 ];
 
-// CUSTOM: hostcolumns ("device_mapping" = User email and "hardware_serial" = Serial number were removed from this list, so they show by default)
 const defaultHiddenColumns = [
   "hostname",
   "computer_name",
+  "device_mapping",
   "primary_mac",
   "public_ip",
   "primary_ip",
@@ -821,6 +816,7 @@ const defaultHiddenColumns = [
   "uuid",
   "seen_time",
   "hardware_model",
+  "hardware_serial",
   "last_enrolled_at",
 ];
 

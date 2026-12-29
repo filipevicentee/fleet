@@ -146,39 +146,6 @@ func TestCustomGroupsHooksPresent(t *testing.T) {
 		"server/service/osquery.go": {
 			"\t\treturn \"\", newOsqueryErrorWithInvalidNode(\"save enroll failed\")\n\t}\n\tcustomGroupsOnEnroll(ctx, host.ID, enrollSecret) // CUSTOM: groups\n",
 		},
-		"frontend/router/index.tsx": {
-			"// CUSTOM: groups\nconst LazyCustomGroupsPage = lazyPage(",
-			"{/* CUSTOM: groups */}\n          <Route path=\"groups\" component={LazyCustomGroupsPage} />\n          <Route path=\"groups/:group_id\" component={LazyCustomGroupsPage} />",
-		},
-		"frontend/components/top_nav/SiteTopNav/navItems.ts": {"// CUSTOM: groups\n    {\n      name: \"Groups\","},
-		"frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx": {
-			"// CUSTOM: groups\nimport { addHostGroupAction, withHostGroupAction } from \"custom/Groups\";",
-			"addHostGroupAction(options, isGlobalAdmin || isGlobalMaintainer); // CUSTOM: groups",
-			"onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions",
-		},
-		"frontend/test/default-handlers.ts": {
-			"// CUSTOM: groups\nimport customGroupHandlers from \"custom/Groups/testHandlers\";",
-			"...customGroupHandlers, // CUSTOM: groups",
-		},
-		"frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx": {
-			"// CUSTOM: groups\nimport { HostGroupPicker } from \"custom/Groups\";",
-			"{/* CUSTOM: groups */}\n          <HostGroupPicker host={summaryData} deviceUser={deviceUser} />",
-		},
-		"frontend/pages/hosts/ManageHostsPage/ManageHostsPage.tsx": {
-			"// CUSTOM: groups\nimport { HostGroupFilter, useHostSearchFromUrl } from \"custom/Groups\";",
-			"const customTableKey = useHostSearchFromUrl(",
-			"  ); // CUSTOM: groups\n",
-			"        key={customTableKey} // CUSTOM: groups\n",
-			"{/* CUSTOM: groups */}\n          <HostGroupFilter\n            search={searchQuery}",
-		},
-		"frontend/pages/hosts/ManageHostsPage/HostTableConfig.tsx": {
-			"// CUSTOM: groups\nimport { hostGroupColumn } from \"custom/Groups\";",
-			"hostGroupColumn as IHostTableColumnConfig, // CUSTOM: groups",
-		},
-		"frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx": {
-			"// CUSTOM: groups\nimport { policyGroupsColumn } from \"custom/Groups\";",
-			"policyGroupsColumn as IDataColumn, // CUSTOM: groups",
-		},
 	} {
 		content := read(file)
 		for _, hook := range hooks {

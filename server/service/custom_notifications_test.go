@@ -1,63 +1,14 @@
 package service
 
-// CUSTOM: notifications, automation. Catches hooks lost in a merge, and checks the small
-// pure pieces. What needs a database is in custom_automation_mysql_test.go.
+// CUSTOM: notifications, automation. Checks the small pure pieces. What needs a database
+// is in custom_automation_mysql_test.go.
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
-
-func TestCustomNotificationsHooksPresent(t *testing.T) {
-	for file, hooks := range map[string][]string{
-		"frontend/components/top_nav/SiteTopNav/navItems.ts": {
-			"    // CUSTOM: notifications\n    {\n      name: \"Notifications\",",
-			"regex: new RegExp(`^${URL_PREFIX}/notifications`),",
-		},
-		"frontend/components/top_nav/SiteTopNav/SiteTopNav.tsx": {
-			"// CUSTOM: notifications\nimport { customNavName } from \"custom/Notifications/NavBadge\";",
-		},
-		"frontend/router/index.tsx": {
-			"// CUSTOM: notifications\nconst LazyCustomNotificationsPage = lazyPage(",
-			"// CUSTOM: recoverykeys\nconst LazyCustomRecoveryKeyArchivePage = lazyPage(",
-			"{/* CUSTOM: notifications */}\n          <Route path=\"notifications\" component={LazyCustomNotificationsPage} />",
-			"path=\"notifications/runs\"",
-			"{/* CUSTOM: recoverykeys */}\n          <Route\n            path=\"recovery-keys/archive\"",
-		},
-		"frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx": {
-			"// CUSTOM: automation\nimport { policyAutomationColumn } from \"custom/PolicyAutomation\";",
-			"    policyAutomationColumn as IDataColumn, // CUSTOM: automation\n",
-		},
-		// A policy's own page: our runs stand in for Fleet's list (the page's JSX is untouched,
-		// the name it uses is ours), and "On failure" sits among the policy's properties.
-		"frontend/pages/policies/details/PolicyDetailsPage/PolicyDetailsPage.tsx": {
-			"// CUSTOM: automation (our runs stand in for \"../components/PolicyAutomationsActivitiesTable\")\nimport PolicyAutomationsActivitiesTable, {\n  PolicyOnFailure,\n} from \"custom/PolicyAutomation/PolicyPage\";",
-			"                {/* CUSTOM: automation */}\n                <PolicyOnFailure policy={storedPolicy} />\n",
-			"        <PolicyAutomationsActivitiesTable\n          policy={storedPolicy}",
-		},
-		"frontend/test/default-handlers.ts": {
-			"// CUSTOM: notifications\nimport customNotificationHandlers from \"custom/Notifications/testHandlers\";",
-			"  ...customNotificationHandlers, // CUSTOM: notifications\n",
-		},
-	} {
-		b, err := os.ReadFile(filepath.Join("..", "..", file))
-		require.NoError(t, err)
-		for _, hook := range hooks {
-			assert.True(t, strings.Contains(string(b), hook), "hook missing in %s: %q", file, hook)
-		}
-	}
-
-	// The open count is shown where the top menu prints an entry's name: in both places
-	// that can print ours (while its page is open, and while another one is).
-	b, err := os.ReadFile(filepath.Join("..", "..", "frontend/components/top_nav/SiteTopNav/SiteTopNav.tsx"))
-	require.NoError(t, err)
-	assert.Equal(t, 2, strings.Count(string(b), "{customNavName(name) /* CUSTOM: notifications */}"))
-}
 
 func TestCustomNotificationText(t *testing.T) {
 	assert.Equal(t, "a b c", customCleanText(" a\r\n\tb \x00 c ", 100))

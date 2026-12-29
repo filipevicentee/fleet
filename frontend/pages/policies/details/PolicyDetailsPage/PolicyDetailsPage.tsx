@@ -1,9 +1,3 @@
-// CUSTOM: builtinpolicies
-import { BuiltinPolicyNote, useIsBuiltinPolicy } from "custom/BuiltinPolicies";
-// CUSTOM: automation (our runs stand in for "../components/PolicyAutomationsActivitiesTable")
-import PolicyAutomationsActivitiesTable, {
-  PolicyOnFailure,
-} from "custom/PolicyAutomation/PolicyPage";
 import React, { useContext, useEffect, useState } from "react";
 import { useErrorHandler } from "react-error-boundary";
 import { useQuery } from "react-query";
@@ -49,6 +43,7 @@ import {
 import { addGravatarUrlToResource } from "utilities/helpers";
 import { getPathWithQueryParams } from "utilities/url";
 
+import PolicyAutomationsActivitiesTable from "../components/PolicyAutomationsActivitiesTable";
 import PolicyAutomationsModal from "../components/PolicyAutomationsModal";
 import PolicyLabelModal, {
   IPolicyLabelModalProps,
@@ -199,7 +194,6 @@ const PolicyDetailsPage = ({
   }, [location.pathname, storedPolicy?.name]);
 
   const isInheritedPolicy = storedPolicy?.team_id === null;
-  const isBuiltinPolicy = useIsBuiltinPolicy(policyId); // CUSTOM: builtinpolicies
 
   const canEditPolicy =
     (isGlobalAdmin || isGlobalMaintainer || isTeamMaintainerOrTeamAdmin) &&
@@ -444,9 +438,7 @@ const PolicyDetailsPage = ({
                     Run policy
                   </Button>
                 )}
-                {/* CUSTOM: builtinpolicies */}
-                <BuiltinPolicyNote policyId={policyId} />
-                {canEditPolicy && !isBuiltinPolicy && (
+                {canEditPolicy && (
                   <Button
                     onClick={() => {
                       policyId &&
@@ -469,8 +461,6 @@ const PolicyDetailsPage = ({
                 {renderPlatforms()}
                 {renderLabels()}
                 {renderAutomations()}
-                {/* CUSTOM: automation */}
-                <PolicyOnFailure policy={storedPolicy} />
                 {renderAuthor()}
               </div>
               {renderResolution()}

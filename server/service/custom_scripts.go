@@ -447,15 +447,17 @@ func customScriptSummary(output string, exitCode int64) string {
 // customScriptRunFinished is called for every script result a device reports (through
 // customOnScriptResult), and by the catch-up below for results we were not told about.
 // Only runs our server queued itself matter here; any other script run in Fleet is none
-// of our business, whatever its output says. canceled: the run had been canceled in Fleet
-// before the device answered. Such an answer is only looked at for an erase or a lock,
-// where "the device ran it after all" must not go unnoticed; that run may already be closed.
+// of our business, whatever its output says: the device is only asked to report again.
+// canceled: the run had been canceled in Fleet before the device answered. Such an answer
+// is only looked at for an erase or a lock, where "the device ran it after all" must not go
+// unnoticed; that run may already be closed.
 func customScriptRunFinished(ctx context.Context, hostID uint, executionID string, exitCode int64, output string, canceled bool) {
 	var run customScriptRun
 	err := sqlx.GetContext(ctx, customCore.db, &run,
 		`SELECT `+customScriptRunColumns+` FROM custom_script_runs WHERE execution_id = ?`, executionID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		customScriptAskForReport(ctx, hostID)
 		return
 	case err != nil:
 		customCoreLogError(ctx, "look up script run", err, "execution_id", executionID)
@@ -534,12 +536,16 @@ func customScriptRunHandle(ctx context.Context, run *customScriptRun, output str
 			return err
 		}
 	}
-	// Ask the device to report again now, so its policies show the script's effect in
-	// minutes and not at the next hourly check.
-	if err := customCore.ds.UpdateHostRefetchRequested(ctx, run.HostID, true); err != nil {
-		customCoreLogError(ctx, "request host refetch", err, "host_id", run.HostID)
-	}
+	customScriptAskForReport(ctx, run.HostID)
 	return nil
+}
+
+// customScriptAskForReport asks the device to report again now, so its page and policies
+// show a script's effect in minutes and not at the next hourly check.
+func customScriptAskForReport(ctx context.Context, hostID uint) {
+	if err := customCore.ds.UpdateHostRefetchRequested(ctx, hostID, true); err != nil {
+		customCoreLogError(ctx, "request host refetch", err, "host_id", hostID)
+	}
 }
 
 // customScriptRunsCatchUp looks after runs that need it: a result that arrived without us

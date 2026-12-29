@@ -4,9 +4,21 @@
 $ErrorActionPreference = 'Stop'
 
 try {
-    # The one at the screen; empty when nobody is signed in there.
-    $name = (Get-CimInstance -ClassName Win32_ComputerSystem).UserName
-    if (-not $name) { Write-Output 'ERROR: nobody is signed in at the device. Nothing was changed.'; exit 1 }
+    # The one at the screen. Windows names nobody there when the person came in over Remote
+    # Desktop, which the window of a Hyper-V machine is too: then whoever has a desktop open.
+    $names = @((Get-CimInstance -ClassName Win32_ComputerSystem).UserName | Where-Object { $_ })
+    if (-not $names) {
+        $names = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" | ForEach-Object {
+            $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue
+            if ($owner.User) { "$($owner.Domain)\$($owner.User)" }
+        } | Sort-Object -Unique)
+    }
+    if (-not $names) { Write-Output 'ERROR: nobody is signed in at the device. Nothing was changed.'; exit 1 }
+    if ($names.Count -gt 1) {
+        Write-Output "ERROR: more than one person is signed in ($($names -join ', ')). Nothing was changed."
+        exit 1
+    }
+    $name = $names[0]
 
     $computer, $account = $name -split '\\', 2
     if ($computer -ne $env:COMPUTERNAME) {

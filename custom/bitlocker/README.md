@@ -81,7 +81,7 @@ its first check-in, the script runs, the key is stored and confirmed.
 
 ## The card on a device's page
 
-"BitLocker recovery key" (code: `frontend/custom/RecoveryKeyCard/`).
+"BitLocker recovery key" (in fleet-console, our own admin site).
 
 - The key is blurred. **Show key** reveals it for 60 seconds, **Copy key** copies it
   without showing it. What is blurred is a placeholder: the real key is fetched on a click.

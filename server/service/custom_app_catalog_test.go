@@ -51,9 +51,6 @@ func TestCustomAppCatalogHooks(t *testing.T) {
 		"../../orbit/cmd/desktop/desktop.go": {
 			"\t\t\t\t\topenURL := client.BrowserPoliciesURL(tokenReader.GetCached())\n\t\t\t\t\topenURL = menu.CustomAppCatalogURL(openURL) // CUSTOM: trayapp\n",
 		},
-		"../../frontend/router/index.tsx": {
-			"{/* CUSTOM: appcatalog */}",
-		},
 	} {
 		b, err := os.ReadFile(file)
 		require.NoError(t, err)

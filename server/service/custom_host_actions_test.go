@@ -115,16 +115,6 @@ func TestCustomHostActionsHooksPresent(t *testing.T) {
 	}
 	for file, hooks := range map[string][]string{
 		"server/service/custom.go": {"InitCustomHostActions(ctx, ds, logger)", "attachCustomHostActionRoutes(ue)"},
-		"frontend/pages/hosts/details/HostDetailsPage/HostActionsDropdown/HostActionsDropdown.tsx": {
-			"// CUSTOM: hostactions\nimport { addHostQuickActions, withHostQuickActions } from \"custom/HostActions\";",
-			// isGlobalAdmin: "Erase device" is offered to admins only (CUSTOM: erase).
-			"addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions",
-			"onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions",
-		},
-		"frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx": {
-			"// CUSTOM: hostactions\nimport { HostQuickActions } from \"custom/HostActions\";",
-			"{/* CUSTOM: hostactions */}\n          <HostQuickActions host={summaryData} deviceUser={deviceUser} />",
-		},
 	} {
 		content := read(file)
 		for _, hook := range hooks {

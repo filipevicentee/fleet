@@ -40,10 +40,8 @@ tray app at all (otherwise there are two icons).
 - Check (read the agent code, no build needed): the device token file (`identifier`)
   is still written without Fleet Desktop. I checked on 2026-12-21: it is, `orbit.go`
   creates it unconditionally.
-- Update the command in `custom/fleetd/README.md`. Fleet's "Add hosts" dialog
-  (`frontend/custom/AddHosts/installerCommand.tsx`) still shows the old command: Fleet's
-  dashboard isn't changed any more, so only note it (or show the command in the console
-  if the user wants).
+- Update the command in `custom/fleetd/README.md`. The console shows it under
+  Settings → Enroll. Fleet's own "Add hosts" dialog shows Fleet's standard command.
 - Remind the user: after building, upload the new `.msi` under Settings → Agent
   protection, so uninstall protection puts back the version without Fleet Desktop.
 - Not now: removing our Go tray hooks (`trayapp`).

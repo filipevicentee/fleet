@@ -8,8 +8,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/fleetdm/fleet/v4/server/authz"
@@ -71,35 +69,9 @@ func TestCustomDeleteUsedBy(t *testing.T) {
 }
 
 func TestCustomUsedByHooksPresent(t *testing.T) {
-	const importHook = "// CUSTOM: usedby\nimport UserCard from \"custom/UsedByCard\";"
-	hooks := map[string][]string{
-		"frontend/pages/hosts/details/HostDetailsPage/HostDetailsPage.tsx": {
-			importHook,
-			"hostId={host.id} // CUSTOM: usedby",
-		},
-		"frontend/pages/hosts/details/DeviceUserPage/DeviceUserPage.tsx": {importHook},
-	}
-	priorityHooks := map[string]string{
-		"frontend/pages/hosts/ManageHostsPage/HostTableConfig.tsx":       `if (source === "custom") return 0.5; // CUSTOM: usedby`,
-		"frontend/pages/hosts/ManageHostsPage/HostTableConfig.tests.tsx": `expect(primaryEmail).toBe("custom1@acmecorp.com"); // CUSTOM: usedby`,
-	}
 	custom, err := os.ReadFile("custom.go")
 	require.NoError(t, err)
 	for _, s := range []string{"InitCustomUsedBy(ctx, ds, logger)", "attachCustomUsedByRoutes(ue)"} {
 		assert.Contains(t, string(custom), s)
-	}
-	for file, s := range priorityHooks {
-		b, err := os.ReadFile(filepath.Join("..", "..", file))
-		require.NoError(t, err)
-		assert.True(t, strings.Contains(string(b), s), "hook missing in %s: %q", file, s)
-	}
-	for file, snippets := range hooks {
-		b, err := os.ReadFile(filepath.Join("..", "..", file))
-		require.NoError(t, err)
-		for _, s := range snippets {
-			assert.True(t, strings.Contains(string(b), s), "hook missing in %s: %q", file, s)
-		}
-		// Fleet's own User card (Premium IdP fields) must not come back after a merge.
-		assert.False(t, strings.Contains(string(b), `import UserCard from "../cards/User";`), "upstream User card re-imported in %s", file)
 	}
 }

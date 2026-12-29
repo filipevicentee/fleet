@@ -99,31 +99,6 @@ export default (
       },
       withParams: { type: "query", names: ["fleet_id"] },
     },
-    // CUSTOM: groups
-    {
-      name: "Groups",
-      location: {
-        regex: new RegExp(`^${URL_PREFIX}/groups`),
-        pathname: `${URL_PREFIX}/groups`,
-      },
-    },
-    // CUSTOM: appcatalog
-    {
-      name: "App\u00a0catalog", // (a no-break space: the entry stays on one line)
-      location: {
-        regex: new RegExp(`^${URL_PREFIX}/app-catalog`),
-        pathname: `${URL_PREFIX}/app-catalog`,
-      },
-      exclude: !(isGlobalAdmin || isGlobalMaintainer),
-    },
-    // CUSTOM: notifications
-    {
-      name: "Notifications",
-      location: {
-        regex: new RegExp(`^${URL_PREFIX}/notifications`),
-        pathname: `${URL_PREFIX}/notifications`,
-      },
-    },
   ];
 
   if (isNoAccess) {

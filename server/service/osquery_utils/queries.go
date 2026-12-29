@@ -2119,7 +2119,7 @@ var usersQuery = DetailQuery{
 	// the `groups` table only once. Without doing this, on some Windows systems (Domain Controllers)
 	// with many user accounts and groups, this query could be very expensive as the `groups` table
 	// was generated once for each user.
-	Query:            usersQueryStr,
+	Query:            customUsersQuery(usersQueryStr), // CUSTOM: accounts
 	Platforms:        append(fleet.HostLinuxOSs, "darwin", "windows"),
 	DirectIngestFunc: directIngestUsers,
 }

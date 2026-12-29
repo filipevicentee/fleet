@@ -311,10 +311,6 @@ func TestCustomHostNamesHooksPresent(t *testing.T) {
 			"HostResponseIterator: customOverlayHostNames(ctx, hostResponseIterator()), // CUSTOM: hostnames",
 		},
 		"server/service/labels.go": {"Hosts: customApplyHostNames(ctx, hostResponses)"},
-		"frontend/pages/hosts/details/cards/HostHeader/HostHeader.tsx": {
-			"// CUSTOM: hostnames\nimport HostNameEditor from \"custom/HostNameEditor\";",
-			"<HostNameEditor",
-		},
 	}
 	for file, snippets := range hooks {
 		b, err := os.ReadFile(filepath.Join("..", "..", file))

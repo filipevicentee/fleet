@@ -4,7 +4,6 @@ package service
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -438,7 +437,7 @@ func TestCustomBuiltinPoliciesGuardsOff(t *testing.T) {
 }
 
 // The hooks in Fleet's own files: a merge that drops one would let built-in policies be
-// edited or deleted again, or leave the page unreachable.
+// edited or deleted again.
 func TestCustomBuiltinPoliciesHooks(t *testing.T) {
 	for file, hooks := range map[string][]string{
 		"global_policies.go": {
@@ -458,45 +457,6 @@ func TestCustomBuiltinPoliciesHooks(t *testing.T) {
 			assert.Contains(t, string(b), hook, "hook missing in %s", file)
 		}
 	}
-	// The marks on Fleet's own screens.
-	for file, hooks := range map[string][]string{
-		"frontend/pages/policies/ManagePoliciesPage/ManagePoliciesPage.tsx": {
-			"// CUSTOM: builtinpolicies\nimport { BuiltinPoliciesButton } from \"custom/BuiltinPolicies\";",
-			"{/* CUSTOM: builtinpolicies */}\n                <BuiltinPoliciesButton />\n                {automationsButton}",
-		},
-		"frontend/pages/policies/ManagePoliciesPage/components/PoliciesTable/PoliciesTableConfig.tsx": {
-			"// CUSTOM: builtinpolicies\nimport {\n  BuiltinPolicyTag,\n  useAllButBuiltin,\n  useIsBuiltinPolicy,\n} from \"custom/BuiltinPolicies\";",
-			"const noBuiltin = useAllButBuiltin(headerProps, regularCheckboxProps); // CUSTOM: builtinpolicies",
-			": noBuiltin; // CUSTOM: builtinpolicies",
-			"{/* CUSTOM: builtinpolicies */}\n                <BuiltinPolicyTag policyId={id} />",
-			"const isBuiltin = useIsBuiltinPolicy(cellProps.row.original.id); // CUSTOM: builtinpolicies",
-			"if (isBuiltin) return <></>; // CUSTOM: builtinpolicies\n\n        return (\n          <GitOpsModeTooltipWrapper",
-		},
-		"frontend/pages/policies/details/PolicyDetailsPage/PolicyDetailsPage.tsx": {
-			"// CUSTOM: builtinpolicies\nimport { BuiltinPolicyNote, useIsBuiltinPolicy } from \"custom/BuiltinPolicies\";",
-			"const isBuiltinPolicy = useIsBuiltinPolicy(policyId); // CUSTOM: builtinpolicies",
-			"{/* CUSTOM: builtinpolicies */}\n                <BuiltinPolicyNote policyId={policyId} />\n                {canEditPolicy && !isBuiltinPolicy && (",
-		},
-		"frontend/router/index.tsx": {
-			"// CUSTOM: builtinpolicies\nconst LazyCustomBuiltinPoliciesPage = lazyPage(",
-			// Before ":id", which would otherwise take "built-in" for a policy's number.
-			"{/* CUSTOM: builtinpolicies */}\n            <Route path=\"built-in\" component={LazyCustomBuiltinPoliciesPage} />\n            <Route component={AuthAnyMaintainerAnyAdminRoutes}>",
-		},
-		"frontend/test/default-handlers.ts": {
-			"// CUSTOM: builtinpolicies\nimport customBuiltinPolicyHandlers from \"custom/BuiltinPolicies/testHandlers\";",
-			"...customBuiltinPolicyHandlers, // CUSTOM: builtinpolicies",
-		},
-	} {
-		b, err := os.ReadFile(filepath.Join("..", "..", file))
-		require.NoError(t, err)
-		for _, hook := range hooks {
-			assert.Contains(t, string(b), hook, "hook missing in %s", file)
-		}
-	}
-	router, err := os.ReadFile(filepath.Join("..", "..", "frontend/router/index.tsx"))
-	require.NoError(t, err)
-	assert.Less(t, strings.Index(string(router), `<Route path="built-in"`), strings.Index(string(router), "<Route path=\":id\">\n              <IndexRoute component={LazyPolicyDetailsPage} />"))
-
 	// The guards come after Fleet's own authorization check, so that they tell nobody
 	// anything who may not write policies.
 	b, err := os.ReadFile("global_policies.go")

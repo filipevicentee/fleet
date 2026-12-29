@@ -1,5 +1,3 @@
-// CUSTOM: addhosts
-import { customInstallerCommand, customInstallerHelp } from "custom/AddHosts";
 import FileSaver from "file-saver";
 import React, { useState } from "react";
 import { Tab, Tabs, TabList, TabPanel } from "react-tabs";
@@ -509,15 +507,8 @@ const PlatformWrapper = ({
           enableCopy
           label={renderLabel(packageType)}
           type="textarea"
-          value={customInstallerCommand(
-            packageType,
-            renderInstallerString(packageType)
-          )} // CUSTOM: addhosts
-          helpText={customInstallerHelp(
-            packageType,
-            renderInstallerString(packageType),
-            packageTypeHelpText
-          )} // CUSTOM: addhosts
+          value={renderInstallerString(packageType)}
+          helpText={packageTypeHelpText}
         />
       </div>
     );

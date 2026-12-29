@@ -1,7 +1,3 @@
-// CUSTOM: groups
-import { addHostGroupAction, withHostGroupAction } from "custom/Groups";
-// CUSTOM: hostactions
-import { addHostQuickActions, withHostQuickActions } from "custom/HostActions";
 import React, { useContext } from "react";
 
 import ActionsDropdown from "components/ActionsDropdown";
@@ -141,8 +137,6 @@ const HostActionsDropdown = ({
     lockAllowed,
     clearPasscodeAllowed,
   });
-  addHostQuickActions(options, hostPlatform, isGlobalAdmin); // CUSTOM: hostactions
-  addHostGroupAction(options, isGlobalAdmin || isGlobalMaintainer); // CUSTOM: groups
 
   // No options to render. Exit early
   if (options.length === 0) return null;
@@ -151,7 +145,7 @@ const HostActionsDropdown = ({
     <div className={baseClass}>
       <ActionsDropdown
         className={`${baseClass}__host-actions-dropdown`}
-        onChange={withHostGroupAction(withHostQuickActions(onSelect))} // CUSTOM: groups, hostactions
+        onChange={onSelect}
         placeholder="Actions"
         options={options}
         menuAlign="right"

@@ -64,7 +64,7 @@ func TestCustomOverlayActivityNamesNotInitialized(t *testing.T) {
 	assert.JSONEq(t, `{"host_id":1,"host_display_name":"original"}`, string(*a.Details))
 }
 
-// Hooks for search, the activity feed and the default hosts-table columns.
+// Hooks for search and the activity feed.
 func TestCustomHostNamesSearchAndActivityHooksPresent(t *testing.T) {
 	read := func(path string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", path))
@@ -77,12 +77,4 @@ func TestCustomHostNamesSearchAndActivityHooksPresent(t *testing.T) {
 		"Activities: api.ApplyCustomActivityOverlay(ctx, activities), // CUSTOM: hostnames"),
 		"both activity list endpoints (global feed and host page) must apply the overlay")
 
-	table := read("frontend/pages/hosts/ManageHostsPage/HostTableConfig.tsx")
-	start := strings.Index(table, "// CUSTOM: hostcolumns")
-	require.GreaterOrEqual(t, start, 0, "hostcolumns hook missing")
-	list := table[start:]
-	list = list[:strings.Index(list, "];")]
-	assert.Contains(t, list, "const defaultHiddenColumns = [")
-	assert.NotContains(t, list, `"device_mapping",`, "User email must not be hidden by default")
-	assert.NotContains(t, list, `"hardware_serial",`, "Serial number must not be hidden by default")
 }
