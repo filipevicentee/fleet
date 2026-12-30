@@ -74,6 +74,8 @@ var customBuiltinScripts = map[string]customBuiltinScript{
 	customScriptBitLocker:        {Name: "BitLocker: turn on and store the recovery key", Platform: "windows", Offered: true},
 	customScriptBitLockerConfirm: {Name: "BitLocker: confirm the stored recovery key", Platform: "windows"},
 	customScriptChangePassword:   {Name: "Change password", Platform: "windows"},
+	customScriptChangeName:       {Name: "Change name", Platform: "windows"},
+	customScriptAskNewPassword:   {Name: "Ask for a new password", Platform: "windows"},
 	customScriptEraseDevice:      {Name: "Erase device", Platform: "windows"},
 	customScriptLockDevice:       {Name: "Lock device", Platform: "windows"},
 	customScriptLockRestore:      {Name: "Lock device: put the automatic start back", Platform: "windows"},
@@ -99,11 +101,17 @@ CREATE TABLE IF NOT EXISTS custom_script_runs (
   summary      VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   nonce        VARCHAR(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   handled_at   TIMESTAMP(6) NULL,
+  picked_up_at TIMESTAMP(6) NULL,
   PRIMARY KEY (id),
   UNIQUE KEY idx_custom_script_runs_execution (execution_id),
   KEY idx_custom_script_runs_host (host_id, script, id),
   KEY idx_custom_script_runs_handled (handled_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`}
+
+// customScriptRunAddedColumns are columns added after the table first went out.
+var customScriptRunAddedColumns = []customColumn{
+	{"custom_script_runs", "picked_up_at", "TIMESTAMP(6) NULL"},
+}
 
 // customScriptRun is our record of one run.
 type customScriptRun struct {
@@ -128,12 +136,15 @@ type customScriptRun struct {
 	// Canceled: the run had been canceled in Fleet before this answer came (only ever set
 	// for an erase or a lock; answers to other canceled runs are not looked at).
 	Canceled bool `json:"-" db:"-"`
+	// PickedUpAt is when the device fetched the script. Only noted for "Ask for a new password"
+	// (an erase and a lock have their own records).
+	PickedUpAt *time.Time `json:"-" db:"picked_up_at"`
 
 	HostExists bool `json:"host_exists" db:"-"`
 }
 
 const customScriptRunColumns = `id, host_id, host_name, script, script_name, source, policy_id, policy_name,
-  user_email, execution_id, queued_at, finished_at, exit_code, summary, nonce`
+  user_email, execution_id, queued_at, finished_at, exit_code, summary, nonce, picked_up_at`
 
 // customScriptCannotRun says why a script cannot be run on a device, in words for the UI.
 type customScriptCannotRun struct{ reason string }
@@ -406,6 +417,23 @@ ORDER BY id DESC LIMIT 1`, hostID, script)
 	return &run, nil
 }
 
+// customLatestScriptRun returns the newest run of that script on the device, if it was
+// queued within that time.
+func customLatestScriptRun(ctx context.Context, hostID uint, script string, within time.Duration) (*customScriptRun, error) {
+	var run customScriptRun
+	err := sqlx.GetContext(ctx, customCore.db, &run, `
+SELECT `+customScriptRunColumns+` FROM custom_script_runs
+WHERE host_id = ? AND script = ? AND queued_at > NOW(6) - INTERVAL ? SECOND
+ORDER BY id DESC LIMIT 1`, hostID, script, int(within.Seconds()))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, ctxerr.Wrap(ctx, err, "select latest script run")
+	}
+	return &run, nil
+}
+
 func customScriptRunByID(ctx context.Context, id uint64) (*customScriptRun, error) {
 	var run customScriptRun
 	err := sqlx.GetContext(ctx, customCore.db, &run, `SELECT `+customScriptRunColumns+` FROM custom_script_runs WHERE id = ?`, id)
@@ -510,6 +538,9 @@ func customScriptRunHandle(ctx context.Context, run *customScriptRun, output str
 	if err := customPasswordsOnScriptResult(ctx, run, output); err != nil {
 		return err
 	}
+	if err := customAccountNameOnScriptResult(ctx, run); err != nil {
+		return err
+	}
 	if err := customEraseOnScriptResult(ctx, run, output); err != nil {
 		return err
 	}
@@ -527,8 +558,8 @@ func customScriptRunHandle(ctx context.Context, run *customScriptRun, output str
 		if err := customNotifyResolved(ctx, key); err != nil {
 			return err
 		}
-	case run.Source != customRunByUser && run.Source != customRunByDevice:
-		// Nobody is watching a run the server started by itself.
+	case run.Source != customRunByUser && run.Source != customRunByDevice, run.Script == customScriptAskNewPassword:
+		// Nobody is watching a run the server started by itself, nor one that goes with a hand-over.
 		if _, err := customNotify(ctx, customNotification{
 			Type: customNotifyScriptFailed, HostID: run.HostID, PolicyID: run.PolicyID, PolicyName: run.PolicyName,
 			Script: run.Script, ScriptName: run.ScriptName, Detail: customScriptSummary(output, exitCode),

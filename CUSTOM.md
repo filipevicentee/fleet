@@ -32,7 +32,7 @@ backend feature adds a line there, not another hook in Fleet's files.
 | `cmd/fleet/serve.go` | `service.InitCustom(ctx, ds, dbConns, logger) // CUSTOM: core` | Start every custom feature (tables, background jobs, DB + authz for endpoints) |
 | `server/service/handler.go` | `attachCustomRoutes(ue) // CUSTOM: core` | Register every custom endpoint (after `ue.HandlerRegistry = registry`) |
 | `server/service/orbit.go` (`SaveHostScriptResult`) | `customOnScriptResult(ctx, hsr) // CUSTOM: core` (right after the error check of `svc.ds.SetHostScriptExecutionResult`) | Tells our code that a device reported a script's result. Hands over and returns at once (the work runs in the background and can never fail the device's request). Without it no recovery key is stored and automatic runs are only followed up by the once-a-minute catch-up |
-| `server/service/orbit.go` (`GetHostScript`) | `script, err = customOnScriptFetch(ctx, host.ID, script, err) // CUSTOM: core` (between `script, err := svc.ds.GetHostScriptExecutionResult(ctx, execID)` and its error check) | A device is about to be handed a script. Fleet keeps no record of that; for an erase we need it: the fetch is recorded (from then on the erase cannot be withdrawn) and a withdrawn erase is not handed over (Fleet's own "not found" answer). Every other script passes through unchanged, without a database call. Without it Fleet cannot tell whether a device already has an erase, so "withdrawn" would prove nothing: see "erase" |
+| `server/service/orbit.go` (`GetHostScript`) | `script, err = customOnScriptFetch(ctx, host.ID, script, err) // CUSTOM: core` (between `script, err := svc.ds.GetHostScriptExecutionResult(ctx, execID)` and its error check) | A device is about to be handed a script. Fleet keeps no record of that; for an erase we need it: the fetch is recorded (from then on the erase cannot be withdrawn) and a withdrawn erase is not handed over (Fleet's own "not found" answer). The fetch of "Ask for a new password" is noted too (see "onboarding"). Every other script passes through unchanged, without a database call. Without it Fleet cannot tell whether a device already has an erase, so "withdrawn" would prove nothing: see "erase" |
 | `server/service/handler.go` | `attachCustomPublicRoutes(ne) // CUSTOM: core` (right after `ne := newNoAuthEndpointer(svc, opts, r, apiVersions...)`) | Endpoints reached with no login at all. Today one: the download address Windows' MDM client is given for the agent installer (see "agentprotection"). Without it that download answers 404 and a removed agent is never put back |
 
 ## Feature: hostnames (custom host display names)
@@ -283,7 +283,7 @@ Our files: `server/service/custom_notifications.go`, `custom_notifications_test.
 |------|------|---------|
 | (core) | `attachCustomNotificationRoutes`, the loop step `customNotifyNewDevices` in `custom.go` | Endpoints, new-device watcher |
 
-Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key, created_at, closed_at, closed_by)` (`subject` and `link` are the App catalog's: the app, and the web address typed with a request). From the appcatalog feature: "App requested" and "App install failed" (both need attention); an open "App requested" entry has "Install on this device" beside "Done" for admins and maintainers.
+Custom table: `custom_notifications (id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key, created_at, closed_at, closed_by, held)` (`held`: see onboarding; `subject` and `link` are the App catalog's: the app, and the web address typed with a request). From the appcatalog feature: "App requested" and "App install failed" (both need attention); an open "App requested" entry has "Install on this device" beside "Done" for admins and maintainers.
 
 Custom API endpoints:
 
@@ -986,6 +986,87 @@ Custom API endpoints (read: anyone who can list hosts; write: admin, maintainer)
 - `GET .../groups/assignments` → `{host_groups, policy_groups}` for the columns
 - `GET .../groups/enroll_secrets` → Fleet's global enroll secrets with the group each leads to. Returns the secrets, so it needs Fleet's own permission to read enroll secrets (admin, maintainer)
 - `PUT .../groups/{id}/enroll_secret` `{secret_id}` (the `id` from the list; `null` removes it; 409 if another group uses that secret)
+
+## Feature: onboarding (new devices, until they are handed over)
+
+A device is in onboarding from the moment it gets its record in Fleet until someone hands
+it over. Nothing is written for a new device: the ID of the newest one at the first start is
+kept in `custom_settings` (`onboarding_after_host_id`), and every younger one that was not
+handed over is in onboarding. So all devices from before are in use, and a reinstalled
+device that keeps its record stays in use (delete it from Fleet before reinstalling it to
+have it in onboarding again; there is no way back otherwise, on purpose).
+
+- **Checklist**, worked out when it is asked for: MDM is on (only where MDM is set up for
+  that platform), required apps (by the rule the automatic installs go by; left out where
+  none is required), all policies pass (left out where none applies), "Used by" is filled in.
+  Something the device has not told yet is "unknown", never "done". The group is shown, not
+  counted. (Steps ticked by hand existed for a day and were never deployed.)
+- **It only informs.** Handing over works whatever is open, for up to 500 devices at once,
+  also when the checklists cannot be read; the log says what was open. It can be taken back
+  for one minute (the console offers "Undo" for 12 seconds).
+- **"Force password change on next sign-in"** (Windows; a tick box in the console's hand-over
+  window, on by default): `new_password` names one local account per device, and the built-in
+  script `ask-new-password.ps1` has Windows ask it for a new password at its next sign-in.
+  The password itself is not touched and never passes through Fleet; nobody is signed out.
+  - Windows ignores that setting while "Password never expires" is on, so the script turns
+    it off, and a task on the device (`FleetCustomPassword <SID>`, as SYSTEM, at every sign-in
+    and every hour) turns it back on once the account has a new password date, then removes
+    itself. The task is made first: if it cannot be made, nothing changes. An account that
+    had the setting off keeps it off and gets no task. If any step fails, all is put back.
+  - The console's guess (`account`): the account named like "Used by", else the only one that
+    is no administrator, else the only one there is, else none. Never Windows' own ones.
+  - It never holds a hand-over up. What cannot be asked for comes back in `not_asked`; a
+    device that then cannot do it raises "Script failed", at once.
+  - Undo cancels it while the device has not fetched the script. The fetch is noted by
+    `customNewPasswordOnScriptFetch` (through the `customOnScriptFetch` hook) in
+    `custom_script_runs.picked_up_at`; from then on `still_asking` says that Windows asks
+    all the same. An offline device asks at the first sign-in after it was online.
+- **Alerts wait.** `customNotify` stores "Policy failed", "Fix did not help", "Script failed",
+  "Check not answering", "Device silent" and failed installs that nobody asked for
+  (`Unasked`) with `held = 1` while the device is in onboarding and for the minute after:
+  open like any other (closed when the problem goes), in no list and no count. The
+  minute's pass drops the settled ones and lets the rest go as new entries. Fixes and
+  installs run as on any device. Everything else (lock, erase, agent removed, installs
+  someone asked for, a new password that could not be asked for) is told at once.
+- **Hand-over date**: "Hand-over due" (needs attention) from the day before while something is
+  open, once per date, closed when nothing is or the device is handed over. A date set the
+  same day is not told before the next day. Days are the database's (UTC).
+- **Change name** (Windows; only offered in onboarding by the console): the built-in script
+  `change-name.ps1` changes the two names of one local account, like Windows' own netplwiz:
+  the username (left as it is when `new_username` is empty) and the full name, which the
+  sign-in screen shows. Never by itself: the console suggests both from "Used by" (the
+  username is the part before the @) and IT clicks. Windows takes at most 20 characters in
+  a username; the account's folder under `C:\Users` keeps its old name. The script looks for
+  another account or group of that name before it changes anything, sets the full name
+  first and the username last. The names go into the script as base64. They are no secret:
+  they are in the run's text and in the log.
+- **The new username shows at once.** The agent reads the accounts of a Windows device only
+  every 30 minutes and reports the old name until then. So a username changed from Fleet is
+  kept in `custom_account_renames`, and `customShowRenamedAccounts` puts it into the device's
+  page and into the list that Change password and Change name go by, for as long as the
+  device's last report can be from before the change (40 minutes), and only where it still
+  says the old name. No new hook: it goes with the display name (`customApplyHostDetailName`).
+
+Files: `server/service/custom_onboarding.go`, `custom_account_name.go`,
+`custom_new_password.go`, `custom_scripts/change-name.ps1`, `custom_scripts/ask-new-password.ps1`;
+tests `custom_onboarding_mysql_test.go`, `custom_account_name_test.go`,
+`custom_new_password_test.go` (the script in real PowerShell with stand-ins),
+`custom_new_password_mysql_test.go`. No hook in Fleet's own files. In ours: routes, tables, set-up and the loop step
+"onboarding" in `custom.go`, `customAlertWaits` in `customNotify`.
+
+Tables: `custom_onboarding_hosts (host_id, due_on, due_set_at, due_told_at, handed_over_at, handed_over_by)`,
+`custom_account_renames (host_id, uid, old_name, new_name, execution_id, done_at)`; new columns `custom_notifications.held` and `custom_script_runs.picked_up_at`. Rows of deleted devices go at the next pass.
+
+Endpoints (reading: whoever may list hosts; changing: admins and maintainers):
+
+- `GET /api/latest/fleet/custom/onboarding` → `{devices: [{host_id, added_at, due_on, accounts, account, checklist: [{key, name, state, detail}]}]}` (`accounts`, `account`: Windows only)
+- `POST .../custom/onboarding/hand_over` `{host_ids, new_password: [{host_id, username}]}` → `{host_ids, not_asked: [{host_id, reason}]}`: those it was done for
+- `POST .../custom/onboarding/undo_hand_over` `{host_ids}` → `{host_ids, still_asking: [host_id]}`
+- `PUT .../custom/onboarding/hosts/{id}` `{due_on: "2027-01-31" | ""}`
+- `POST .../custom/hosts/{id}/account_name` `{username, new_username, name}` → `{execution_id}`
+
+Known limits: "Change name", the new password and the MDM item are Windows' side only until the Macs are set up;
+`held` has no index (the table is small, and the pass only reads it).
 
 ## Feature: builtinpolicies (policies that come with the server)
 

@@ -62,6 +62,9 @@ func newCustomCoreTestOn(t *testing.T, ds fleet.Datastore, dbConns *common_mysql
 	require.NoError(t, customCoreEnsureTables(ctx))
 	require.NoError(t, customCoreEnsureTables(ctx), "creating the tables again must be a no-op")
 	customCoreReady.Store(true)
+	// The tests' devices are in use: those in onboarding are their own tests' matter.
+	_, err = customCore.db.ExecContext(ctx, `UPDATE custom_settings SET value = '4294967295' WHERE name = ?`, customOnboardingAfter)
+	require.NoError(t, err)
 
 	key := newCustomTestEscrowKey(t)
 	customRecoveryKeys.key = key

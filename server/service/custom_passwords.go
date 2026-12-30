@@ -901,6 +901,7 @@ func customPasswordsAuthorize(ctx context.Context, hostID uint) (*fleet.Host, *f
 	if err := customCore.authz.Authorize(ctx, &fleet.HostScriptResult{TeamID: host.TeamID}, fleet.ActionWrite); err != nil {
 		return nil, nil, err
 	}
+	customShowRenamedAccounts(ctx, host.ID, host.DetailUpdatedAt, host.Users)
 	vc, ok := viewer.FromContext(ctx)
 	if !ok || vc.User == nil {
 		return nil, nil, fleet.ErrNoContext

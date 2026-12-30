@@ -144,8 +144,11 @@ func customValidateHostName(name string) (string, error) {
 ////////////////////////////////////////////////////////////////////////////////
 
 // customApplyHostDetailName is hooked into hostDetailResponseForHost (host details and
-// the end-user "My device" page).
+// the end-user "My device" page). Accounts that just got another username go the same way.
 func customApplyHostDetailName(ctx context.Context, resp *fleet.HostDetailResponse) *fleet.HostDetailResponse {
+	if resp != nil && resp.Host.Platform == "windows" {
+		customShowRenamedAccounts(ctx, resp.ID, resp.DetailUpdatedAt, resp.Users)
+	}
 	store := customHostNames.store
 	if store == nil || resp == nil {
 		return resp

@@ -51,6 +51,8 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomBuiltinPolicyRoutes(ue)
 	attachCustomAppCatalogRoutes(ue)
 	attachCustomAgentProtectionRoutes(ue)
+	attachCustomOnboardingRoutes(ue)
+	attachCustomAccountNameRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -115,12 +117,17 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customAppVersionTables...)
 	stmts = append(stmts, customAgentProtectionTables...)
 	stmts = append(stmts, customCanceledRunTables...)
+	stmts = append(stmts, customOnboardingTables...)
+	stmts = append(stmts, customAccountRenameTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
 		}
 	}
-	return customCoreEnsureColumns(ctx, slices.Concat(customPasswordColumns, customNotificationColumns, customAppAddedColumns, customAgentProtectionColumns))
+	if err := customCoreEnsureColumns(ctx, slices.Concat(customScriptRunAddedColumns, customPasswordColumns, customNotificationColumns, customAppAddedColumns, customAgentProtectionColumns)); err != nil {
+		return err
+	}
+	return customOnboardingSetUp(ctx)
 }
 
 // customColumn is a column that was added to one of our tables after the table first
@@ -225,6 +232,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("refresh recovery key owners", customRecoveryKeysRefreshOwners)
 	step("notify about new devices", customNotifyNewDevices)
 	step("policy automation", customAutomationRun)
+	step("onboarding", customOnboardingSweep)
 	step("tidy up after password changes", customPasswordsSweep)
 	step("what became of erased devices", customErasesSweep)
 	step("locked devices", customLocksSweep)
@@ -388,7 +396,7 @@ const customScriptResultTimeout = 30 * time.Second
 // found and returns what Fleet goes on with. Fleet keeps no record of a device fetching a
 // script; for an erase that is exactly what has to be known (see custom_erase.go), and a
 // withdrawn erase must not be handed over. The same goes for a lock (custom_lock.go).
-// Every other script passes through untouched, without a database call. An erase or a
+// Asking for a new password is only noted (custom_new_password.go). Every other script passes through untouched, without a database call. An erase or a
 // lock is not handed out at all while our own code is not running (the device asks
 // again): nothing could record the fetch.
 func customOnScriptFetch(ctx context.Context, hostID uint, script *fleet.HostScriptResult, err error) (*fleet.HostScriptResult, error) {
@@ -399,6 +407,7 @@ func customOnScriptFetch(ctx context.Context, hostID uint, script *fleet.HostScr
 	lock := false
 	if !erase {
 		if nonce, lock = customLockRequestID(script.ScriptContents); !lock {
+			customNewPasswordOnScriptFetch(ctx, script)
 			return script, nil
 		}
 	}

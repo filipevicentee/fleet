@@ -83,6 +83,9 @@ const (
 	customNotifyAgentNotBack = "agent_not_back"
 	customNotifyAgentBack    = "agent_back"
 	customNotifyDeviceSilent = "device_silent"
+	// Onboarding (custom_onboarding.go): a device is to be handed over tomorrow, and
+	// something on its checklist is still open.
+	customNotifyHandOverDue = "hand_over_due"
 
 	customNotificationsListMax = 500
 	customNotifyDetailMaxLen   = 1000
@@ -112,6 +115,7 @@ CREATE TABLE IF NOT EXISTS custom_notifications (
   closed_by   VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   subject     VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
   link        VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  held        TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   UNIQUE KEY idx_custom_notifications_open (open_key),
   KEY idx_custom_notifications_created (created_at),
@@ -139,6 +143,8 @@ type customNotification struct {
 	ClosedAt  *time.Time `json:"closed_at,omitempty" db:"closed_at"`
 	ClosedBy  string     `json:"closed_by,omitempty" db:"closed_by"`
 
+	// Unasked is for a failed app install that Fleet started by itself. Not stored.
+	Unasked bool `json:"-" db:"-"`
 	// HostExists is false once the device was deleted from Fleet; HostName is then the name it had.
 	HostExists bool `json:"host_exists" db:"-"`
 	// HostPlatform is Fleet's platform of a device that still exists ("windows", "darwin", ...).
@@ -154,7 +160,7 @@ func customNotificationNeedsAttention(kind string) bool {
 		customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 		customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
 		customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
-		customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyDeviceSilent:
+		customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyDeviceSilent, customNotifyHandOverDue:
 		return true
 	}
 	return false
@@ -190,32 +196,53 @@ func customCleanText(text string, maxRunes int) string {
 }
 
 // customNotify stores an entry. With an open key it is an entry that needs attention, and
-// nothing is stored (false is returned) while one with that key is still open.
+// nothing is stored (false is returned) while one with that key is still open. An alert of
+// a device in onboarding is stored too, and shown once the device was handed over.
 func customNotify(ctx context.Context, n customNotification, openKey string) (bool, error) {
 	if n.HostName == "" && n.HostID != 0 {
 		if label, ok := customHostLabelOf(ctx, n.HostID); ok {
 			n.HostName = label.Name
 		}
 	}
-	var key any
-	if openKey != "" {
-		key = openKey
+	held, err := customAlertWaits(ctx, n)
+	if err != nil {
+		return false, err
 	}
-	_, err := customCore.db.ExecContext(ctx, `
-INSERT INTO custom_notifications
-  (type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.Type, n.HostID, customCleanText(n.HostName, 255), n.PolicyID, customCleanText(n.PolicyName, 255),
-		n.Script, customCleanText(n.ScriptName, 255), customCleanText(n.Actor, 255),
-		customCleanText(n.Detail, customNotifyDetailMaxLen), customCleanText(n.Subject, 255), customCleanText(n.Link, 500), key)
+	err = customInsertNotification(ctx, customCore.db, n, openKey, held)
 	var mysqlErr *mysql_driver.MySQLError
+	isOpen := func() bool { return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 }
+	if isOpen() && !held {
+		// One that is held back, so that nobody sees it, makes room for this one.
+		res, delErr := customCore.db.ExecContext(ctx, `DELETE FROM custom_notifications WHERE open_key = ? AND held = 1`, openKey)
+		if delErr != nil {
+			return false, ctxerr.Wrap(ctx, delErr, "replace a custom notification that is held back")
+		}
+		if gone, _ := res.RowsAffected(); gone > 0 {
+			err = customInsertNotification(ctx, customCore.db, n, openKey, false)
+		}
+	}
 	switch {
-	case errors.As(err, &mysqlErr) && mysqlErr.Number == 1062:
+	case isOpen():
 		return false, nil // one with this key is open already
 	case err != nil:
 		return false, ctxerr.Wrap(ctx, err, "insert custom notification")
 	}
 	return true, nil
+}
+
+func customInsertNotification(ctx context.Context, db sqlx.ExecerContext, n customNotification, openKey string, held bool) error {
+	var key any
+	if openKey != "" {
+		key = openKey
+	}
+	_, err := db.ExecContext(ctx, `
+INSERT INTO custom_notifications
+  (type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link, open_key, held)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.Type, n.HostID, customCleanText(n.HostName, 255), n.PolicyID, customCleanText(n.PolicyName, 255),
+		n.Script, customCleanText(n.ScriptName, 255), customCleanText(n.Actor, 255),
+		customCleanText(n.Detail, customNotifyDetailMaxLen), customCleanText(n.Subject, 255), customCleanText(n.Link, 500), key, held)
+	return err
 }
 
 // customNotifyResolved closes the open entry with that key, if there is one, because the
@@ -361,13 +388,16 @@ var customNotificationTypes = []string{
 	customNotifyLockRequested, customNotifyLockDone, customNotifyLockLifted, customNotifyLockFailed,
 	customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
 	customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
-	customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyAgentBack, customNotifyDeviceSilent,
+	customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyAgentBack, customNotifyDeviceSilent, customNotifyHandOverDue,
 }
 
 // customNotificationColumns are columns added after the table first went out.
 var customNotificationColumns = []customColumn{
 	{"custom_notifications", "subject", "VARCHAR(255) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
 	{"custom_notifications", "link", "VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT ''"},
+	// An alert of a device in onboarding: open like any other, and shown to nobody until
+	// the device is handed over (custom_onboarding.go).
+	{"custom_notifications", "held", "TINYINT(1) NOT NULL DEFAULT 0"},
 }
 
 var customAttentionTypes = []string{
@@ -375,7 +405,7 @@ var customAttentionTypes = []string{
 	customNotifyEraseFailed, customNotifyEraseNotStopped, customNotifyEraseUnclear,
 	customNotifyLockFailed, customNotifyLockUnclear, customNotifyLockNotRestarted, customNotifyLockKeyKept,
 	customNotifyAppRequested, customNotifyAppInstallFailed, customNotifyAppBehind, customNotifyAppLinkChanged,
-	customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyDeviceSilent,
+	customNotifyAgentRemoved, customNotifyAgentNotBack, customNotifyDeviceSilent, customNotifyHandOverDue,
 }
 
 func customListNotificationsEndpoint(ctx context.Context, request interface{}, _ fleet.Service) (fleet.Errorer, error) {
@@ -417,7 +447,7 @@ func customListNotificationsEndpoint(ctx context.Context, request interface{}, _
 	err := sqlx.SelectContext(ctx, customCore.db, &list, `
 SELECT id, type, host_id, host_name, policy_id, policy_name, script, script_name, actor, detail, subject, link,
   created_at, closed_at, closed_by, (open_key IS NOT NULL) AS is_open
-FROM custom_notifications WHERE `+where+` ORDER BY id DESC LIMIT ?`, args...)
+FROM custom_notifications WHERE held = 0 AND `+where+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return customListNotificationsResponse{Err: ctxerr.Wrap(ctx, err, "select custom notifications")}, nil
 	}
@@ -463,7 +493,7 @@ func customCountNotificationsEndpoint(ctx context.Context, _ interface{}, _ flee
 
 func customNotificationsOpenCount(ctx context.Context) (uint, error) {
 	var open uint
-	err := sqlx.GetContext(ctx, customCore.db, &open, `SELECT COUNT(*) FROM custom_notifications WHERE open_key IS NOT NULL`)
+	err := sqlx.GetContext(ctx, customCore.db, &open, `SELECT COUNT(*) FROM custom_notifications WHERE open_key IS NOT NULL AND held = 0`)
 	return open, ctxerr.Wrap(ctx, err, "count open custom notifications")
 }
 

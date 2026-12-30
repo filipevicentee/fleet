@@ -669,6 +669,8 @@ func TestCustomChangePasswordScriptNeverSignsOutInATest(t *testing.T) {
 func TestCustomBuiltinScriptsAreASCII(t *testing.T) {
 	for name, script := range map[string]string{
 		"change-password.ps1":   customChangePasswordPS1,
+		"change-name.ps1":       customChangeNamePS1,
+		"ask-new-password.ps1":  customAskNewPasswordPS1,
 		"bitlocker-escrow.ps1":  customBitLockerEscrowPS1,
 		"bitlocker-confirm.ps1": customBitLockerConfirmPS1,
 		"lock-device.ps1":       customLockDevicePS1,

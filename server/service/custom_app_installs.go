@@ -541,6 +541,7 @@ WHERE id = ? AND (status = ? OR (? AND reason IN (?, ?, ?)))
 		_, err := customNotify(ctx, customNotification{
 			Type: customNotifyAppInstallFailed, HostID: install.HostID, Actor: install.RequestedBy,
 			Subject: subject, Detail: words,
+			Unasked: install.Source == customAppInstallByRequired || install.Source == customAppInstallByUpdate,
 		}, key)
 		return err
 	}

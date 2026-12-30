@@ -67,6 +67,11 @@ const (
 	customLogAgentInstallerDeleted = "deleted_agent_installer"
 	customLogAgentPaused           = "paused_agent_protection"
 	customLogAgentResumed          = "resumed_agent_protection"
+
+	customLogHandedOver     = "handed_over_device"
+	customLogHandOverUndone = "took_back_device_hand_over"
+	customLogHandOverDate   = "set_device_hand_over_date"
+	customLogNameChange     = "requested_account_name_change"
 )
 
 // customLogDetails is what an entry says besides who and when. "host_id" together with
