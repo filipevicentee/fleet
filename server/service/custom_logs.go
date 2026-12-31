@@ -72,6 +72,7 @@ const (
 	customLogHandOverUndone = "took_back_device_hand_over"
 	customLogHandOverDate   = "set_device_hand_over_date"
 	customLogNameChange     = "requested_account_name_change"
+	customLogAssist         = "requested_remote_assist"
 )
 
 // customLogDetails is what an entry says besides who and when. "host_id" together with

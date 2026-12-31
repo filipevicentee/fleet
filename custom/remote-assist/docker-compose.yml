@@ -1,0 +1,21 @@
+# The go-between ("relay") for remote assist. A project of its own: starting, stopping or
+# updating it never touches Fleet. See README.md beside this file.
+name: remote-assist
+
+services:
+  relay:
+    image: coturn/coturn:4.19.2-r0-alpine
+    restart: unless-stopped
+    command: >-
+      -n --log-file=stdout --no-tls --use-auth-secret
+      --static-auth-secret=${CUSTOM_ASSIST_TURN_SECRET:?} --realm=remote-assist
+      --listening-port=3478 --listening-ip=172.31.250.3 --relay-ip=172.31.250.3
+      --no-tcp-relay --no-multicast-peers --user-quota=8 --total-quota=200
+      --denied-peer-ip=0.0.0.0-255.255.255.255 --allowed-peer-ip=172.31.250.3
+    ports: ["3478:3478/udp", "3478:3478/tcp"]
+    networks: {relay: {ipv4_address: 172.31.250.3}}
+    mem_limit: 256m
+    logging: {options: {max-size: 5m, max-file: "2"}}
+
+networks:
+  relay: {ipam: {config: [{subnet: 172.31.250.0/29}]}}

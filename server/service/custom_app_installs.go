@@ -692,6 +692,7 @@ func attachCustomDeviceRoutes(de *eu.CommonEndpointer[handlerFunc]) {
 	de.GET("/api/_version_/fleet/device/{token}/custom/apps", customDeviceAppsEndpoint, customDeviceRequest{})
 	de.POST("/api/_version_/fleet/device/{token}/custom/apps/{id:[0-9]+}/install", customDeviceInstallAppEndpoint, customDeviceInstallRequest{})
 	de.POST("/api/_version_/fleet/device/{token}/custom/app_requests", customDeviceRequestAppEndpoint, customDeviceAppRequestRequest{})
+	attachCustomAssistDeviceRoutes(de)
 }
 
 type customDeviceRequest struct {

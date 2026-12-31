@@ -1068,6 +1068,83 @@ Endpoints (reading: whoever may list hosts; changing: admins and maintainers):
 Known limits: "Change name", the new password and the MDM item are Windows' side only until the Macs are set up;
 `held` has no index (the table is small, and the pass only reads it).
 
+## Feature: remoteassist (IT sees and controls a person's screen)
+
+Three parts: this server introduces the two sides (**this section**); the admin's page is in
+fleet-console (`src/pages/assist/`); the device's part is in Indie Services (`lib/assist/`,
+`windows/runner/assist_bar_window.cpp`). Between the last two goes the relay
+(`custom/remote-assist/`).
+
+Decisions of the user: global admins only; the admin picks "ask" (the person must accept) or
+"direct" (it just goes through); one Accept for everything; Windows only for now; no helper
+service for Windows' own admin prompts for now.
+
+`server/service/custom_remote_assist.go`. Fleet only introduces the two sides (WebRTC): one
+connection description each way. Picture, mouse and keyboard never pass through Fleet and are
+not stored.
+
+Rules:
+
+- One open session per device (`open_key` is unique), started only while the app is running
+  (it asked in the last 40 seconds).
+- A request ends after 60 seconds without an answer; a session when the app is silent for 90
+  seconds (the device's key changes every hour, and for up to half a minute it has none) or the
+  admin's page for 75 (browsers slow a background tab down), and after 8 hours.
+- Only the admin who started a session gets the device's answer. Any admin can end it.
+- Two people signed in to one device have a copy of the app each, and both get a request. The
+  first answer wins; from then on only that copy (`app_id`) can end the session or keep it
+  going, the other is told `ended` / `answered_elsewhere`.
+- The descriptions are deleted when a session ends. The row stays, for Logs.
+- Logs: one entry per request (`requested_remote_assist`); what became of it and how long it
+  took is added when the entry is listed (`customOverlayAssist`).
+- The app's question for a request is held up to 25 seconds, at most 4 per device.
+
+What the app has to do, because the server cannot:
+
+- stop sharing by itself when Fleet says `ended` or 404, cannot be reached for 30 seconds, or
+  has not taken the device's key for 80: the picture goes between the two sides and Fleet
+  cannot cut it;
+- in both kinds, have the bar on the screen before the first picture is sent (no bar, no
+  session): what IT is doing, a switch for IT's mouse and keyboard that only the person can turn
+  back on, and Stop;
+- in a direct session, only answer from the copy whose user is at the screen;
+- not ask for requests while it shows one (it gets the same one again at once).
+
+What the console has to do: end the session when its page is closed.
+
+Control: a data channel beside the picture. The page sends `move`, `button`, `wheel` (places
+from 0 to 1 of the shared screen), `key` (held and let go), `text` (characters, so that the two
+keyboards need not be the same), `release` and `screen`; the device answers with `state` (is
+control on, is Windows showing an administrator prompt, which screens there are). The device
+decides: with control off it drops everything and lets go of every key and button. It acts as
+the person signed in, so administrator prompts, programs running as administrator, the lock
+screen and Ctrl+Alt+Del are out of reach.
+
+The relay: `CUSTOM_ASSIST_TURN_URLS` and `CUSTOM_ASSIST_TURN_SECRET` (at least 16 characters),
+see `custom/remote-assist/README.md`. Sign-ins for it are made per session, stop working
+after 8 hours and cannot be withdrawn earlier. Without the two variables sessions only work
+where the two sides reach each other directly, which Windows Firewall mostly prevents.
+
+Known: with Fleet's debug logging on for a device (`debug_host_ids`), its descriptions and
+relay sign-in are in the server's log.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /custom/hosts/{id}/assist` | admin | Supported, app running, the open session, `ice_servers` |
+| `POST /custom/hosts/{id}/assist` | admin | Ask: `{mode: "ask" or "direct", offer}` → `id` |
+| `GET /custom/hosts/{id}/assist/{sid}` | the admin who asked | Status and the answer; ask every second |
+| `POST /custom/hosts/{id}/assist/{sid}/end` | admin | Withdraw or end |
+| `GET /device/{token}/custom/assist` | device | Is there a request? Held up to 25 s |
+| `GET /device/{token}/custom/assist/{sid}?app_id=` | device | Is it still on? Ask every second or two |
+| `POST /device/{token}/custom/assist/{sid}/answer` | device | Accept: `{answer, app_id}` |
+| `POST /device/{token}/custom/assist/{sid}/end` | device | Decline or stop: `{app_id, failed}` |
+
+`end_reason`: `declined`, `failed`, `expired`, `withdrawn`, `ended_by_it`, `ended_by_device`,
+`viewer_lost`, `device_lost`, `too_long`.
+
+Custom tables: `custom_assist_sessions`, `custom_assist_devices (host_id, seen_at)`. No hook in
+Fleet's files. Tests: `custom_remote_assist_mysql_test.go`.
+
 ## Feature: builtinpolicies (policies that come with the server)
 
 A fixed catalog of policies, written in Go (`customBuiltinSets`), in sets. One switch per

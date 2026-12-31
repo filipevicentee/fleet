@@ -53,6 +53,7 @@ func attachCustomRoutes(ue *eu.CommonEndpointer[handlerFunc]) {
 	attachCustomAgentProtectionRoutes(ue)
 	attachCustomOnboardingRoutes(ue)
 	attachCustomAccountNameRoutes(ue)
+	attachCustomAssistRoutes(ue)
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -88,6 +89,7 @@ func InitCustomCore(ctx context.Context, ds fleet.Datastore, dbConns *common_mys
 
 	activity_api.CustomActivityOverlay = customActivityOverlay
 	InitCustomAppCatalog(ctx)
+	InitCustomAssist(ctx)
 
 	if err := customCoreEnsureTables(ctx); err != nil {
 		logger.ErrorContext(ctx, "custom core: create tables", "err", err)
@@ -119,6 +121,7 @@ CREATE TABLE IF NOT EXISTS custom_settings (
 	stmts = append(stmts, customCanceledRunTables...)
 	stmts = append(stmts, customOnboardingTables...)
 	stmts = append(stmts, customAccountRenameTables...)
+	stmts = append(stmts, customAssistTables...)
 	for _, stmt := range stmts {
 		if _, err := customCore.db.ExecContext(ctx, stmt); err != nil {
 			return ctxerr.Wrap(ctx, err, "create custom core tables")
@@ -240,6 +243,7 @@ func customCoreTick(ctx context.Context, tick int) {
 	step("app installs nobody answered", customAppInstallsSweep)
 	step("app versions", customAppVersionsSweep)
 	step("agent protection", customAgentProtectionSweep)
+	step("remote assist sessions nobody closed", customAssistSweep)
 	if tick%customNoAnswerEveryTicks == 0 {
 		step("checks that are not answering", customAutomationNoAnswer)
 	}
@@ -257,12 +261,13 @@ func customCoreStep(ctx context.Context, fn func(context.Context) error) (err er
 }
 
 // customActivityOverlay is what the activity list endpoints pass their result through
-// (see server/activity/api/custom_overlay.go): current host names, our script runs, and who
-// had asked for the canceled ones.
+// (see server/activity/api/custom_overlay.go): current host names, our script runs, who
+// had asked for the canceled ones, and what became of remote assist sessions.
 func customActivityOverlay(ctx context.Context, activities []*activity_api.Activity) {
 	customOverlayActivityNames(ctx, activities)
 	customOverlayScriptRuns(ctx, activities)
 	customOverlayCanceledRuns(ctx, activities)
+	customOverlayAssist(ctx, activities)
 }
 
 // customCoreAuthorize is the first check of every endpoint of these features. It also
